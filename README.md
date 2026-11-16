@@ -8,7 +8,7 @@
 
 โปรแกรมอ่านและแก้ไข PDF สำหรับ Windows เขียนด้วย C++ ล้วน เปิดไฟล์ไว ใช้ได้ตั้งแต่ Windows 7
 
-![Version](https://img.shields.io/badge/version-1.4-c0392b)
+![Version](https://img.shields.io/badge/version-1.5-c0392b)
 ![Platform](https://img.shields.io/badge/Windows-7%20and%20later-0078d4)
 ![Architecture](https://img.shields.io/badge/arch-x64%20%7C%20x86-555)
 ![Language](https://img.shields.io/badge/C%2B%2B-17-00599c)

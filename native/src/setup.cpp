@@ -16,7 +16,7 @@ enum { R_EXE64 = 101, R_PDFIUM64, R_EXE32, R_PDFIUM32, R_ADDIN64, R_ADDIN32, R_U
 enum { ID_BACK = 10, ID_NEXT, ID_CANCEL, ID_DIR = 100, ID_BROWSE, ID_LANG, ID_DESKTOP, ID_START, ID_DEFAULT, ID_ADDIN, ID_CTX, ID_RUN, ID_PROGRESS, ID_TERMS, ID_ACCEPT, ID_DECLINE };
 enum { P_WELCOME, P_LICENSE, P_FOLDER, P_OPTIONS, P_INSTALL, P_FINISH };
 static const wchar_t* APP = L"W-PDFViewer";
-static const wchar_t* VERSION = L"1.4";
+static const wchar_t* VERSION = L"1.5";
 static const wchar_t* UNINST_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\W-PDFViewer";
 
 static HINSTANCE g_inst;
@@ -427,7 +427,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
     int page = _wtoi(argv[2]);
     if (argc >= 5 && lstrcmpiW(argv[4], L"th") == 0) g_th = true; else g_th = false;
     g_update = argc >= 6 && lstrcmpiW(argv[5], L"update") == 0;
-    if (g_update) g_oldVersion = L"1.3";
+    if (g_update) g_oldVersion = L"1.4";
     if (argc >= 6 && lstrcmpiW(argv[5], L"accept") == 0) g_accept = true;
     if (page == P_FINISH) g_ok = true;
     g_page = page;
