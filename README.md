@@ -103,7 +103,7 @@
 ## Building from source
 
 **1. Get the compiler.** Download a portable [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) release
-(the `msvcrt` variant with both `x86_64` and `i686` targets) and extract it so that this file exists:
+(the `msvcrt` variant with both `x86_64` and `i686` targets; CI uses the version pinned as `LLVM_MINGW` in `.github/workflows/build.yml`) and extract it so that this file exists:
 
 ```
 native\tools\llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe
@@ -202,7 +202,11 @@ See the argument parsing in `wWinMain` for the full list.
 <details>
 <summary><b>Releasing a new version</b></summary>
 
-Bump `APP_VERSION` in `main.cpp` and `VERSION` in `setup.cpp` together, then run `build-setup.ps1`.
+Bump `APP_VERSION` in `main.cpp` and `VERSION` in `setup.cpp` together and merge to `main`.
+Then open **Actions > Build > Run workflow** on `main` and enter the same version (for example `1.5`).
+The workflow checks the version, builds `W-PDFViewer-Setup.exe` plus portable `W-PDFViewer-x64.zip` and `W-PDFViewer-x86.zip`,
+and publishes them as release `v1.5` with generated notes. Every pull request and push to `main` runs the same build
+without releasing; its files are under the run's **Artifacts**.
 The icon is drawn by `build.ps1` when `res\app.ico` is missing; delete the file to regenerate it.
 </details>
 
