@@ -1,0 +1,84 @@
+# Builds the installer and portable zips on every PR and push to main.
+# Release: bump APP_VERSION (main.cpp) and VERSION (setup.cpp), merge, then Actions > Build > Run workflow with that version.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, e.g. 1.5 (must match APP_VERSION in main.cpp and VERSION in setup.cpp)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  LLVM_MINGW: '20261104'   # https://github.com/mstorsjo/llvm-mingw/releases (msvcrt variant, keeps Windows 7 support)
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check release version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+(\.\d+)+$') { throw "Version '$env:VERSION' should look like 1.5" }
+          $app = (Select-String src\main.cpp -CaseSensitive -Pattern '\bAPP_VERSION = L"([^"]+)"').Matches[0].Groups[1].Value
+          $set = (Select-String src\setup.cpp -CaseSensitive -Pattern '\bVERSION = L"([^"]+)"').Matches[0].Groups[1].Value
+          if ($app -ne $env:VERSION -or $set -ne $env:VERSION) { throw "Version $env:VERSION does not match main.cpp ($app) and setup.cpp ($set). Bump both first." }
+          git ls-remote --exit-code --tags origin "refs/tags/v$env:VERSION" | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "Tag v$env:VERSION already exists" }
+          exit 0
+
+      - name: Get llvm-mingw
+        run: |
+          $name = "llvm-mingw-$env:LLVM_MINGW-msvcrt-x86_64"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW/$name.zip" -OutFile "$env:RUNNER_TEMP\$name.zip"
+          New-Item -ItemType Directory tools -Force | Out-Null
+          tar -xf "$env:RUNNER_TEMP\$name.zip" -C tools
+          Rename-Item "tools\$name" llvm-mingw
+
+      - name: Build installer (x64 + x86)
+        run: ./build-setup.ps1
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory out -Force | Out-Null
+          foreach ($a in 'x64', 'x86') { Compress-Archive "dist\$a\*.exe", "dist\$a\*.dll" "out\W-PDFViewer-$a.zip" }
+          Copy-Item dist\setup\W-PDFViewer-Setup.exe out
+          Get-ChildItem out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: W-PDFViewer
+          path: native/out/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: W-PDFViewer
+          path: out
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "W-PDFViewer $VERSION" --generate-notes
