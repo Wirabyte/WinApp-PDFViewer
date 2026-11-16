@@ -1,68 +1,219 @@
+<div align="center">
+
+<img src="docs/logo.png" width="128" alt="W-PDFViewer logo">
+
 # W-PDFViewer
 
-A native Windows PDF viewer and editor written in C++17 with pure Win32, GDI+ and PDFium.
-No Electron or web runtime. Runs on Windows 7 and later, 64-bit and 32-bit.
+**A fast, native PDF viewer and editor for Windows**
 
-Current version: 1.4
+โปรแกรมอ่านและแก้ไข PDF สำหรับ Windows เขียนด้วย C++ ล้วน เปิดไฟล์ไว ใช้ได้ตั้งแต่ Windows 7
+
+![Version](https://img.shields.io/badge/version-1.4-c0392b)
+![Platform](https://img.shields.io/badge/Windows-7%20and%20later-0078d4)
+![Architecture](https://img.shields.io/badge/arch-x64%20%7C%20x86-555)
+![Language](https://img.shields.io/badge/C%2B%2B-17-00599c)
+![UI](https://img.shields.io/badge/UI-Win32%20%2B%20GDI%2B-6c5ce7)
+![Engine](https://img.shields.io/badge/engine-PDFium-e67e22)
+
+<br>
+
+<img src="docs/screen-main.png" width="820" alt="Main window">
+
+</div>
+
+## Why W-PDFViewer
+
+| | |
+|---|---|
+| **Native** | Pure Win32 and GDI+. No Electron, no browser runtime, no .NET. |
+| **Fast** | Opens files instantly, the way desktop programs used to. |
+| **Small** | The whole app is one 2.5 MB executable plus `pdfium.dll`. |
+| **Compatible** | Runs on Windows 7 and later, 64-bit and 32-bit. |
+| **Bilingual** | English and Thai interface, with proper Thai word wrapping and justification. |
+| **Private** | Works only on local files. Nothing is uploaded or collected. |
 
 ## Features
 
-- Fast open, tabs, single page / two pages / book layout, full screen, dark and light theme, English and Thai UI
-- Edit text and images in place (paragraph-level), add text, draw, highlight, sticky notes, stamps, signatures
-- Organize pages (reorder, rotate, delete, extract, insert), crop pages, header and footer, page numbers, watermark
-- Fill PDF forms, bookmarks (also built from the contents page), links, search
-- Password protection (AES-128), reduce file size, permanent redaction, compare two files
-- Print dialog with N-up, booklet, odd/even pages, duplex and preview
-- Digital signatures are shown and verified (read-only); signing with a certificate is not implemented
-- Create PDF from images and Office files, Office add-in ("W-PDF" tab and "Save as W-PDF"), installer wizard
+<table>
+<tr>
+<td width="50%" valign="top">
 
-## Layout
+### Read
+- Tabs, single page, two pages and book layout
+- Continuous scrolling, full screen, zoom slider
+- Search, text selection and copy
+- Clickable links and a Bookmarks panel
+- Bookmarks built from the contents page when the file has none
+- Dark and light theme, per-monitor DPI
+
+### Edit
+- Edit existing text in place, a whole paragraph at a time
+- Add text with any installed font, left, centre, right or justified
+- Move, resize and delete text and images
+- Draw, highlight, sticky notes with author and date
+- Ready-made stamps and a signature manager
+- Edited text stays searchable
+- Undo for everything, page operations included
+
+</td>
+<td width="50%" valign="top">
+
+### Pages and documents
+- Organize Pages grid: reorder, rotate, delete, extract, insert
+- Crop pages, header and footer, page numbers, watermark
+- Combine files, split, create PDF from images and Office files
+- Export to JPG, Word and text
+- Fill PDF forms
+
+### Protect and review
+- Password protection with AES 128-bit
+- Permanent redaction that really removes the content
+- Reduce file size by recompressing images
+- Compare two files side by side
+- Digital signatures are verified and shown (read-only)
+
+### Print and integrate
+- Print dialog with N-up, booklet, odd or even pages, duplex and live preview
+- "W-PDF" tab and "Save as W-PDF" in Word, PowerPoint and Excel
+- Installer wizard with licence page and in-place update
+
+</td>
+</tr>
+</table>
+
+> Signing a document with a certificate is not implemented yet.
+
+## Screenshots
+
+<table>
+<tr>
+<td align="center"><img src="docs/screen-edit.png" width="400" alt="Editing text and images"><br><sub>Edit text and images in place</sub></td>
+<td align="center"><img src="docs/screen-organize.png" width="400" alt="Organize Pages"><br><sub>Organize Pages</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screen-bookmarks.png" width="400" alt="Bookmarks panel in the light theme"><br><sub>Bookmarks panel, light theme</sub></td>
+<td align="center"><img src="docs/screen-preferences.png" width="400" alt="Preferences"><br><sub>Preferences</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="native/samples/screens/print-dialog.png" width="400" alt="Print dialog"><br><sub>Print dialog with preview</sub></td>
+<td align="center"><img src="docs/screen-setup.png" width="400" alt="Installer wizard"><br><sub>Installer wizard</sub></td>
+</tr>
+</table>
+
+## Building from source
+
+**1. Get the compiler.** Download a portable [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) release
+(the `msvcrt` variant with both `x86_64` and `i686` targets) and extract it so that this file exists:
 
 ```
+native\tools\llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe
+```
+
+**2. Build the app.**
+
+```powershell
+cd native
+.\build.ps1 -Arch x64      # or -Arch x86
+```
+
+The result is `native\dist\x64\W-PDFViewer.exe` with `pdfium.dll` and the Office add-in DLLs beside it.
+
+**3. Build the installer** (both architectures in one file).
+
+```powershell
+.\build-setup.ps1
+```
+
+The result is `native\dist\setup\W-PDFViewer-Setup.exe`.
+
+No other tools are needed. PDFium binaries and headers are already in `native\third_party`.
+
+## Project layout
+
+```
+docs/             logo and screenshots used by this README
 native/
-  src/          main.cpp (the app), ui.h, pdf.h, pdfpost.h, sig.h, lang.h, addin.cpp, setup.cpp, uninstall.cpp
-  res/          manifest, resource scripts, fonts (Sarabun, Prompt: SIL OFL 1.1), app.ico
-  third_party/  PDFium binaries and headers (bblanchon/pdfium-binaries, chromium/5406: last Windows 7 compatible)
-  samples/      test PDFs and screenshots
+  src/
+    main.cpp        the application (UI, editing, printing, commands)
+    ui.h            theme colours, fonts, icons, dialogs
+    pdf.h           PDFium document wrapper
+    pdfpost.h       low-level PDF rewriter (encryption, outlines, links, garbage collection)
+    sig.h           digital signature verification
+    lang.h          English translations of the Thai UI strings
+    addin.cpp       Office COM add-in
+    setup.cpp       installer wizard
+    uninstall.cpp   uninstaller
+  res/              manifest, resource scripts, fonts, app.ico
+  third_party/      PDFium (chromium/5406, the last build that supports Windows 7)
+  samples/          test PDFs and screenshots
   build.ps1         builds the app for one architecture
-  build-setup.ps1   builds both architectures, the uninstaller and the installer
+  build-setup.ps1   builds everything and the installer
+  refresh-icons.cmd clears the Windows icon cache after the icon changes
 ```
-
-## Building
-
-1. Download a portable **llvm-mingw** release (the `msvcrt` variant, with both `x86_64` and `i686` targets)
-   from https://github.com/mstorsjo/llvm-mingw/releases and extract it to `native\tools\llvm-mingw`
-   so that `native\tools\llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe` exists.
-2. Build the app:
-
-   ```powershell
-   cd native
-   .\build.ps1 -Arch x64      # or -Arch x86
-   ```
-
-   Output: `native\dist\x64\W-PDFViewer.exe` (plus `pdfium.dll` and the Office add-in DLLs).
-3. Build the installer (both architectures):
-
-   ```powershell
-   .\build-setup.ps1
-   ```
-
-   Output: `native\dist\setup\W-PDFViewer-Setup.exe`.
-
-`res\app.ico` is drawn by `build.ps1` when the file is missing; delete it to regenerate the icon.
 
 ## Notes for developers
 
-- UI strings are written in Thai as `T(L"...")`; the English text lives in `src\lang.h`. Add every new string there.
-- Never modify or remove original PDF page objects: PDFium regenerates the content stream and breaks text positioning.
-  Cover them and add new objects instead (see `CoverBox`, `LiftBox`, `MakeTextPath` in `main.cpp`).
-- Anything PDFium has no API for (encryption, outlines, internal links, garbage collection) goes through
-  `post::RawPdf` in `src\pdfpost.h` via `RewriteDoc`.
-- The executable has test switches such as `--shot out.png`, `--run <command ids>`, `--tap x,y`, `--type text`,
-  `--find text`, `--print out.pdf`; see the argument parsing in `wWinMain`.
-- Bump `APP_VERSION` in `main.cpp` and `VERSION` in `setup.cpp` together.
+<details>
+<summary><b>Interface strings and translation</b></summary>
+
+UI strings are written in Thai as `T(L"...")`. The English text lives in `src\lang.h`.
+Every new string needs an entry there, otherwise the English interface shows Thai.
+</details>
+
+<details>
+<summary><b>Never modify original PDF page objects</b></summary>
+
+When an original page object is changed, moved or removed, PDFium regenerates the content stream
+and loses per-character positioning, which mangles other text on the page.
+Cover the original with a background-coloured rectangle and add new objects instead.
+See `CoverBox`, `LiftBox` and `MakeTextPath` in `main.cpp`.
+</details>
+
+<details>
+<summary><b>Things PDFium has no API for</b></summary>
+
+Encryption, writing outlines, internal links and dropping unused data go through `post::RawPdf`
+in `src\pdfpost.h`. `RewriteDoc` in `main.cpp` saves the document, lets a callback edit the raw
+structure, validates the result with PDFium, takes an undo snapshot and reloads the tab.
+</details>
+
+<details>
+<summary><b>Test switches</b></summary>
+
+The executable accepts switches for automated checks, for example:
+
+```powershell
+W-PDFViewer.exe file.pdf --lang en --theme dark --run 1097,1016 --shot out.png
+```
+
+| Switch | Purpose |
+|---|---|
+| `--shot out.png` | quiet mode, save a screenshot of the window and exit |
+| `--run id,id` | run command ids in order |
+| `--tap x,y` `--dbl x,y` `--drag x1,y1,x2,y2` | simulate mouse input |
+| `--type text` `--find text` `--key vk` | simulate keyboard input and search |
+| `--saveto out.pdf` | save the document before exiting |
+| `--print out.pdf` `--printmode nup4,booklet,gray` | print to Microsoft Print to PDF |
+| `--password pw` `--compare file` | password and comparison tests |
+
+See the argument parsing in `wWinMain` for the full list.
+</details>
+
+<details>
+<summary><b>Releasing a new version</b></summary>
+
+Bump `APP_VERSION` in `main.cpp` and `VERSION` in `setup.cpp` together, then run `build-setup.ps1`.
+The icon is drawn by `build.ps1` when `res\app.ico` is missing; delete the file to regenerate it.
+</details>
 
 ## Third-party components
 
-- PDFium (BSD 3-Clause, Apache 2.0)
-- Sarabun and Prompt fonts (SIL Open Font License 1.1, see `native\res\fonts`)
+| Component | Licence |
+|---|---|
+| [PDFium](https://pdfium.googlesource.com/pdfium/) via [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) | BSD 3-Clause, Apache 2.0 |
+| Sarabun and Prompt fonts | SIL Open Font License 1.1 (see `native\res\fonts`) |
+
+<div align="center">
+<br>
+<sub>Made by Wirabyte</sub>
+</div>
