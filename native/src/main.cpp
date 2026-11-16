@@ -267,10 +267,10 @@ static bool Ask(const std::wstring& s) { return g_quiet || MessageBoxW(A.hwnd, s
 
 struct WaitCursor { HCURSOR old; WaitCursor() { old = SetCursor(LoadCursor(nullptr, IDC_WAIT)); } ~WaitCursor() { SetCursor(old); } };
 
-static std::vector<std::wstring> OpenDialog(const wchar_t* title, const wchar_t* filter, bool multi) {
+static std::vector<std::wstring> OpenDialog(const wchar_t* title, const wchar_t* filter, bool multi, HWND owner = nullptr) {
   std::vector<std::wstring> out;
   std::vector<wchar_t> buf(32768, 0);
-  OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof ofn; ofn.hwndOwner = A.hwnd; ofn.lpstrFilter = filter; ofn.lpstrTitle = title;
+  OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof ofn; ofn.hwndOwner = owner ? owner : A.hwnd; ofn.lpstrFilter = filter; ofn.lpstrTitle = title;
   ofn.lpstrFile = buf.data(); ofn.nMaxFile = (DWORD)buf.size();
   ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | (multi ? OFN_ALLOWMULTISELECT : 0);
   if (!GetOpenFileNameW(&ofn)) return out;
@@ -1023,7 +1023,7 @@ static void Layout() {
       head(T(L"แก้ไขและเซ็น")); addRows(); row(C_T_SIGN, "sign", T(L"เซ็นเอกสาร"), VIOLET);
       head(T(L"จัดการหน้า"));
       row(C_ORGANIZE, "grid", T(L"จัดการหน้าแบบกริด"), VIOLET, true, org);
-      row(C_SPLIT, "split", T(L"แยกทุกหน้าเป็นไฟล์"), RED);
+      row(C_SPLIT, "split", T(L"แยกไฟล์ PDF"), RED);
       row(C_EXTRACT, "pages", T(L"แยกหน้านี้เป็นไฟล์ใหม่"), RED);
       row(C_INSERT, "create", T(L"แทรกไฟล์ต่อจากหน้านี้"), RED);
       row(C_ROTATE, "rotate", T(L"หมุนหน้านี้"), TEAL);
@@ -1081,7 +1081,7 @@ static void Layout() {
     } else if (A.paneTab == 2) {
       head(T(L"สร้าง PDF")); create();
       head(T(L"ส่งออกจาก PDF")); exportRows();
-      row(C_SPLIT, "split", T(L"แยกทุกหน้าเป็นไฟล์"), RED);
+      row(C_SPLIT, "split", T(L"แยกไฟล์ PDF"), RED);
     } else {
       head(T(L"กรอกและเซ็น"));
       row(C_T_SIGN, "sign", T(L"เซ็นเอกสาร"), VIOLET);
@@ -2986,17 +2986,56 @@ static bool AppendFile(FPDF_DOCUMENT d, const std::wstring& path, int index = -1
   if (!tmp.empty()) DeleteFileW(tmp.c_str());
   return ok;
 }
-static void BuildFromFiles(std::vector<std::wstring> files, bool includeCurrent, const std::wstring& title) {
+/** สร้างเอกสารใหม่จากไฟล์ตามลำดับ (เรียงตามชื่อไฟล์ก่อน เว้นแต่ keepOrder). ชื่อว่าง "" = เอกสารที่เปิดอยู่ ใช้จากหน่วยความจำ ไม่อ่านไฟล์บนดิสก์ */
+static void BuildFromFiles(std::vector<std::wstring> files, bool keepOrder, const std::wstring& title) {
   if (files.empty()) return;
   WaitCursor wc;
-  std::sort(files.begin(), files.end());
+  if (!keepOrder) std::sort(files.begin(), files.end());
   FPDF_DOCUMENT d = FPDF_CreateNewDocument();
-  if (includeCurrent && A.pdf.IsOpen()) FPDF_ImportPages(d, A.pdf.doc, nullptr, 0);
   std::wstring failed;
-  for (auto& f : files) if (!AppendFile(d, f)) failed += L"\n" + BaseName(f);
+  for (auto& f : files) {
+    bool ok = f.empty() ? A.pdf.IsOpen() && FPDF_ImportPages(d, A.pdf.doc, nullptr, FPDF_GetPageCount(d)) : AppendFile(d, f);
+    if (!ok) failed += L"\n" + (f.empty() ? A.title : BaseName(f));
+  }
   if (FPDF_GetPageCount(d) == 0) { FPDF_CloseDocument(d); Error(T(L"สร้าง PDF ไม่สำเร็จ") + (failed.empty() ? L"" : T(L" ไฟล์ที่แปลงไม่ได้:") + failed)); return; }
   OpenNewDoc(d, title);
   if (!failed.empty()) Error(T(L"ข้ามไฟล์ที่แปลงไม่ได้:") + failed + T(L"\n(ไฟล์ Office ต้องมี Microsoft Office ในเครื่อง)"));
+}
+/** รายการไฟล์ที่จะรวม: เพิ่ม เอาออก ย้ายขึ้นลง ก่อนกดรวม. "" = เอกสารที่เปิดอยู่; คืน true เมื่อกดรวมและยังมีไฟล์เหลือ */
+static bool MergeDialog(std::vector<std::wstring>& files) {
+  if (g_quiet) return true;
+  const int W = 560, H = 380;
+  ModalState st;
+  HWND dlg = CreateModal(A.hwnd, T(L"รวมไฟล์เป็น PDF เดียว"), W, H, &st);
+  Child(dlg, L"STATIC", T(L"เรียงลำดับไฟล์ตามที่ต้องการ ไฟล์บนสุดจะเป็นส่วนแรกของเอกสาร"), 0, 16, 14, W - 32, 20, -1);
+  HWND list = Child(dlg, L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, 16, 42, W - 48 - 120, H - 42 - 58, -1);
+  const wchar_t* btn[] = {T(L"เพิ่มไฟล์…"), T(L"เอาออก"), T(L"ย้ายขึ้น"), T(L"ย้ายลง")};
+  for (int i = 0; i < 4; i++) Child(dlg, L"BUTTON", btn[i], WS_TABSTOP, W - 16 - 120, 42 + i * 36, 120, 28, 201 + i);
+  Child(dlg, L"BUTTON", T(L"รวมไฟล์"), WS_TABSTOP | BS_DEFPUSHBUTTON, W - 16 - 96 - 8 - 96, H - 42, 96, 28, IDOK);
+  Child(dlg, L"BUTTON", T(L"ยกเลิก"), WS_TABSTOP, W - 16 - 96, H - 42, 96, 28, IDCANCEL);
+  auto fill = [&](int sel) {
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (auto& f : files) SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)(f.empty() ? T(L"(เอกสารที่เปิดอยู่) ") + A.title : BaseName(f)).c_str());
+    SendMessageW(list, LB_SETCURSEL, sel, 0);
+  };
+  st.onCmd = [&](int id) {
+    int i = (int)SendMessageW(list, LB_GETCURSEL, 0, 0), n = (int)files.size();
+    if (id == 201) {
+      auto more = OpenDialog(T(L"เลือกไฟล์ที่จะรวม (เลือกได้หลายไฟล์)"), F_ANY, true, dlg);
+      std::sort(more.begin(), more.end());
+      files.insert(files.end(), more.begin(), more.end());
+      if (!more.empty()) fill(n);
+    }
+    else if (i < 0 || i >= n) return;
+    else if (id == 202) { files.erase(files.begin() + i); fill(min(i, n - 2)); }
+    else if (id == 203 && i > 0) { std::swap(files[i], files[i - 1]); fill(i - 1); }
+    else if (id == 204 && i + 1 < n) { std::swap(files[i], files[i + 1]); fill(i + 1); }
+  };
+  fill(0);
+  SetFocus(list);
+  bool ok = RunModal(A.hwnd, dlg, &st) == IDOK;
+  DestroyWindow(dlg);
+  return ok && !files.empty();
 }
 
 // ---------- page / document tools ----------
@@ -3047,13 +3086,70 @@ static void ExtractPage(int n) {
   if (p.empty()) return;
   if (SavePagesAs({n}, p)) Toast(T(L"บันทึกแล้ว: ") + BaseName(p)); else Error(T(L"แยกหน้าไม่สำเร็จ"));
 }
-static void SplitAll() {
-  std::wstring dir = PickFolder(T(L"เลือกโฟลเดอร์สำหรับเก็บไฟล์ที่แยก (1 หน้าต่อ 1 ไฟล์)"));
-  if (dir.empty()) return;
+// ---------- แยกไฟล์ ----------
+struct SplitPart { std::wstring name; std::vector<int> pages; };
+static std::vector<int> ParsePages(const std::wstring& s, int count);
+static std::wstring Trimmed(std::wstring s);
+/** แบ่งเอกสารที่เปิดอยู่เป็นส่วน ๆ: 0 = ทุก N หน้า, 1 = ช่วงหน้า (คั่นด้วย , ช่วงละ 1 ไฟล์), 2 = bookmark ระดับบนสุด,
+    3 = หน้าที่เลือกรวมเป็นไฟล์เดียว. แบ่งไม่ได้: คืนรายการว่างพร้อมเหตุผลใน err */
+static std::vector<SplitPart> SplitPlan(int mode, const std::wstring& arg, std::wstring& err) {
+  std::vector<SplitPart> parts;
+  int n = A.pdf.Count();
+  std::wstring stem = Stem(A.title);
+  auto span = [](int from, int to) { std::vector<int> p; for (int j = from; j < to; j++) p.push_back(j); return p; };
+  auto rangeName = [&](const std::vector<int>& p) { return stem + L"-" + std::to_wstring(p.front() + 1) + (p.size() > 1 ? L"-" + std::to_wstring(p.back() + 1) : L""); };
+  if (mode == 0) {
+    int k = _wtoi(arg.c_str());
+    if (k < 1) { err = T(L"จำนวนหน้าต่อไฟล์ต้องเป็นตัวเลขตั้งแต่ 1 ขึ้นไป"); return {}; }
+    for (int i = 0; i < n; i += k) { auto p = span(i, min(n, i + k)); parts.push_back({rangeName(p), p}); }
+  } else if (mode == 1 || mode == 3) {
+    std::vector<int> all;
+    for (size_t pos = 0; pos <= arg.size();) {
+      size_t e = arg.find_first_of(L",;", pos); if (e == std::wstring::npos) e = arg.size();
+      std::wstring g = Trimmed(arg.substr(pos, e - pos));
+      pos = e + 1;
+      if (g.empty()) continue;
+      auto p = ParsePages(g, n);
+      if (p.empty()) { err = T(L"ช่วงหน้าไม่ถูกต้อง: ") + g; return {}; }
+      if (mode == 1) parts.push_back({rangeName(p), p}); else all.insert(all.end(), p.begin(), p.end());
+    }
+    if (!all.empty()) parts.push_back({stem + T(L"-หน้าที่เลือก"), all});
+  } else {
+    if (!A.bmLoaded) LoadBookmarks();
+    std::vector<std::pair<int, std::wstring>> starts;   // หน้าแรกของแต่ละ bookmark ระดับบนสุด
+    for (auto& b : A.bms) if (b.level == 0 && b.page >= 0 && b.page < n) starts.push_back({b.page, b.title});
+    std::stable_sort(starts.begin(), starts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    starts.erase(std::unique(starts.begin(), starts.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), starts.end());
+    if (starts.empty()) { err = T(L"เอกสารนี้ไม่มี bookmark"); return {}; }
+    starts[0].first = 0;   // หน้าก่อน bookmark แรก (เช่น หน้าปก) รวมไว้ในไฟล์แรก
+    for (size_t k = 0; k < starts.size(); k++)
+      parts.push_back({stem + L"-" + std::to_wstring(k + 1) + L" " + starts[k].second, span(starts[k].first, k + 1 < starts.size() ? starts[k + 1].first : n)});
+  }
+  if (parts.empty()) err = T(L"ไม่มีหน้าที่จะแยก");
+  return parts;
+}
+/** ชื่อไฟล์ที่ Windows ยอมรับ: แทนอักขระต้องห้ามด้วย _ ตัดจุดและช่องว่างท้ายชื่อ ยาวไม่เกิน 100 ตัว */
+static std::wstring SafeName(std::wstring s) {
+  for (auto& c : s) if (c < 32 || wcschr(L"\\/:*?\"<>|", c)) c = L'_';
+  if (s.size() > 100) s.resize(100);
+  while (!s.empty() && (s.back() == L'.' || s.back() == L' ')) s.pop_back();
+  return s.empty() ? L"_" : s;
+}
+/** เขียนแต่ละส่วนเป็นไฟล์ PDF ในโฟลเดอร์ dir (ชื่อซ้ำกันในรอบเดียวกันจะเติม (2), (3) …); คืนจำนวนไฟล์ที่เขียนได้ */
+static int WriteParts(const std::vector<SplitPart>& parts, const std::wstring& dir) {
   WaitCursor wc;
-  int ok = 0, n = A.pdf.Count();
-  for (int i = 0; i < n; i++) if (SavePagesAs({i}, dir + L"\\" + Stem(A.title) + L"-" + std::to_wstring(i + 1) + L".pdf")) ok++;
-  Toast(T(L"แยกแล้ว ") + std::to_wstring(ok) + T(L" ไฟล์"));
+  std::set<std::wstring> used;
+  int ok = 0;
+  for (auto& p : parts) {
+    std::wstring base = SafeName(p.name), name = base, key;
+    for (int k = 2;; k++) {
+      key = name; CharLowerBuffW(&key[0], (DWORD)key.size());
+      if (used.insert(key).second) break;
+      name = base + L" (" + std::to_wstring(k) + L")";
+    }
+    if (SavePagesAs(p.pages, dir + L"\\" + name + L".pdf")) ok++;
+  }
+  return ok;
 }
 static void InsertFiles(int after) {
   auto files = OpenDialog(T(L"เลือกไฟล์ที่จะแทรก"), F_ANY, true);
@@ -3207,6 +3303,28 @@ static bool FieldsDialog(const wchar_t* title, std::vector<DlgField>& f, const w
   }
   DestroyWindow(dlg);
   return ok;
+}
+static void SplitDoc() {
+  static int mode = 0;
+  static std::wstring arg = L"1";
+  std::vector<DlgField> f = {
+    {DF_COMBO, T(L"แยกตาม"), nullptr, &mode, {T(L"ทุก N หน้า (ไฟล์ละ N หน้า)"), T(L"ช่วงหน้า (ช่วงละ 1 ไฟล์)"), T(L"bookmark ระดับบนสุด (หัวข้อละ 1 ไฟล์)"), T(L"หน้าที่เลือก รวมเป็นไฟล์เดียว")}},
+    {DF_TEXT, T(L"จำนวนหน้า หรือช่วงหน้า"), &arg},
+    {DF_NOTE, T(L"ทุก N หน้า: ใส่ตัวเลข เช่น 1 หรือ 2")},
+    {DF_NOTE, T(L"ช่วงหน้า หรือหน้าที่เลือก: เช่น 1-3, 4-7, 8-")}};
+  if (!FieldsDialog(T(L"แยกไฟล์ PDF"), f, T(L"แยกไฟล์"), 540)) return;
+  std::wstring err;
+  auto parts = SplitPlan(mode, arg, err);
+  if (parts.empty()) { Error(err); return; }
+  if (mode == 3) {
+    std::wstring p = SaveDialog(SafeName(parts[0].name) + L".pdf", F_PDF, L"pdf");
+    if (p.empty()) return;
+    if (SavePagesAs(parts[0].pages, p)) Toast(T(L"บันทึกแล้ว: ") + BaseName(p)); else Error(T(L"แยกหน้าไม่สำเร็จ"));
+    return;
+  }
+  std::wstring dir = PickFolder(T(L"เลือกโฟลเดอร์สำหรับเก็บไฟล์ที่แยก"));
+  if (dir.empty()) return;
+  Toast(T(L"แยกแล้ว ") + std::to_wstring(WriteParts(parts, dir)) + T(L" ไฟล์"));
 }
 /** กรอบที่มองเห็นของหน้าในพิกัดของ PDF (CropBox ถ้ามี ไม่งั้น MediaBox) */
 static void VisibleBox(FPDF_PAGE p, float& l, float& b, float& r, float& t) {
@@ -3671,7 +3789,7 @@ static int PageOrient(const PrintJob& j, int page) {
   if (page >= 0) A.pdf.PageSize(page, w, h);
   return w > h ? 1 : 0;   // อัตโนมัติ: หน้าที่กว้างกว่าสูงพิมพ์แนวนอน
 }
-/** "1-5, 8, 11-13" เป็นรายการหน้า (เริ่มจาก 0). ข้อความที่อ่านไม่ได้จะถูกข้าม */
+/** "1-5, 8, 11-13, 20-" เป็นรายการหน้า (เริ่มจาก 0; "20-" = ถึงหน้าสุดท้าย). ข้อความที่อ่านไม่ได้จะถูกข้าม */
 static std::vector<int> ParsePages(const std::wstring& s, int count) {
   std::vector<int> out;
   size_t i = 0;
@@ -3681,7 +3799,7 @@ static std::vector<int> ParsePages(const std::wstring& s, int count) {
     int a = 0; while (i < s.size() && iswdigit(s[i])) a = a * 10 + (s[i++] - L'0');
     int b = a;
     size_t k = i; while (k < s.size() && s[k] == L' ') k++;
-    if (k < s.size() && s[k] == L'-') { k++; while (k < s.size() && s[k] == L' ') k++; if (k < s.size() && iswdigit(s[k])) { b = 0; while (k < s.size() && iswdigit(s[k])) b = b * 10 + (s[k++] - L'0'); i = k; } }
+    if (k < s.size() && s[k] == L'-') { k++; while (k < s.size() && s[k] == L' ') k++; if (k < s.size() && iswdigit(s[k])) { b = 0; while (k < s.size() && iswdigit(s[k])) b = b * 10 + (s[k++] - L'0'); } else b = max(a, count); i = k; }
     if (a > b) std::swap(a, b);
     for (int p = max(a, 1); p <= min(b, count) && out.size() < 100000; p++) out.push_back(p - 1);
   }
@@ -4977,7 +5095,7 @@ static void ShowMainMenu() {
   MAdd(v, C_FULLSCREEN, T(L"โหมดเต็มจอ\tF11"), A.fullscreen); MAdd(v, C_ORGANIZE, T(L"จัดการหน้าแบบกริด"), A.organize); MAdd(v, C_THUMBS, T(L"แผงภาพย่อหน้า"), A.showSide && A.sideMode == 0); MAdd(v, C_BOOKMARKS, L"Bookmarks", A.showSide && A.sideMode == 1); MAdd(v, C_TAB_TOOLS, T(L"แผงเครื่องมือ"), A.showPane); MAdd(v, 0, 0);
   FillViewMenu(v);
   MAdd(v, 0, 0); MAdd(v, C_ZOOMIN, T(L"ขยาย\tCtrl++")); MAdd(v, C_ZOOMOUT, T(L"ย่อ\tCtrl+-"));
-  MAdd(t, C_SPLIT, T(L"แยกทุกหน้าเป็นไฟล์…")); MAdd(t, C_EXTRACT, T(L"แยกหน้านี้เป็นไฟล์ใหม่…")); MAdd(t, C_INSERT, T(L"แทรกไฟล์ต่อจากหน้านี้…")); MAdd(t, 0, 0);
+  MAdd(t, C_SPLIT, T(L"แยกไฟล์ PDF…")); MAdd(t, C_EXTRACT, T(L"แยกหน้านี้เป็นไฟล์ใหม่…")); MAdd(t, C_INSERT, T(L"แทรกไฟล์ต่อจากหน้านี้…")); MAdd(t, 0, 0);
   MAdd(t, C_ROTATE, T(L"หมุนหน้านี้")); MAdd(t, C_ROTATE_ALL, T(L"หมุนทุกหน้า")); MAdd(t, C_MOVEUP, T(L"ย้ายหน้านี้ขึ้น")); MAdd(t, C_MOVEDOWN, T(L"ย้ายหน้านี้ลง")); MAdd(t, C_DELETE, T(L"ลบหน้านี้")); MAdd(t, 0, 0);
   MAdd(t, C_PDF2JPG, T(L"ส่งออกเป็นรูป JPG…")); MAdd(t, C_PDF2WORD, T(L"ส่งออกเป็น Word…")); MAdd(t, C_PDF2TXT, T(L"ส่งออกเป็นข้อความ…")); MAdd(t, 0, 0);
   MAdd(t, C_CROP, T(L"ครอบตัดหน้า…")); MAdd(t, C_HEADFOOT, T(L"หัวกระดาษและท้ายกระดาษ…")); MAdd(t, C_PAGENUM, T(L"ใส่เลขหน้า")); MAdd(t, C_WATERMARK, T(L"ใส่ลายน้ำ…")); MAdd(t, C_UNLOCK, T(L"ปลดล็อกรหัสผ่าน")); MAdd(t, C_PROTECT, T(L"ใส่รหัสผ่าน…")); MAdd(t, 0, 0);
@@ -5815,15 +5933,16 @@ static void Command(int cmd, int arg) {
     case C_MOVEUP: MovePage(page, -1); break;
     case C_MOVEDOWN: MovePage(page, 1); break;
     case C_MERGE: {
-      auto f = OpenDialog(T(L"เลือกไฟล์ที่จะรวม (เลือกได้หลายไฟล์ เรียงตามชื่อไฟล์)"), F_ANY, true);
+      auto f = OpenDialog(T(L"เลือกไฟล์ที่จะรวม (เลือกได้หลายไฟล์)"), F_ANY, true);
       if (f.empty()) break;
-      bool inc = has && Ask(T(L"รวมเอกสารที่เปิดอยู่ไว้เป็นลำดับแรกด้วยหรือไม่?"));
-      BuildFromFiles(f, inc, T(L"ไฟล์ที่รวมแล้ว"));
+      std::sort(f.begin(), f.end());
+      if (has) f.insert(f.begin(), L"");   // เอกสารที่เปิดอยู่เป็นลำดับแรก (เอาออกได้ในรายการ)
+      if (MergeDialog(f)) BuildFromFiles(f, true, T(L"ไฟล์ที่รวมแล้ว"));
       break;
     }
     case C_IMG2PDF: { auto f = OpenDialog(T(L"เลือกรูปภาพ (เลือกได้หลายรูป)"), F_IMG, true); if (!f.empty()) BuildFromFiles(f, false, Stem(f[0])); break; }
     case C_OFFICE2PDF: { auto f = OpenDialog(T(L"เลือกไฟล์ Office"), F_OFFICE, true); if (!f.empty()) BuildFromFiles(f, false, Stem(f[0])); break; }
-    case C_SPLIT: SplitAll(); break;
+    case C_SPLIT: SplitDoc(); break;
     case C_PDF2JPG: PdfToJpg(); break;
     case C_PDF2TXT: PdfToText(); break;
     case C_PDF2WORD: PdfToWord(); break;
@@ -6578,7 +6697,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   g_zoomOpen = min(3, max(0, GetSetting(L"ZoomOpen", 0))); g_defTool = GetSetting(L"DefTool", 0) == 1; g_formHL = GetSetting(L"FormHL", 1) != 0; g_author = GetSettingStr(L"Author");
   A.cols = GetSetting(L"Cols", 1) == 2 ? 2 : 1; A.cover = GetSetting(L"Cover", 0) != 0; A.continuous = GetSetting(L"Continuous", 1) != 0;
   int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  std::wstring file, title, shot, saveto; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
+  std::wstring file, title, shot, saveto; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
   for (int i = 1; i < argc; i++) {
     std::wstring a = argv[i];
     if (a == L"--temp" && i + 1 < argc) { temp = true; file = argv[++i]; }
@@ -6604,6 +6723,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     else if (a == L"--password" && i + 1 < argc) g_testPw = argv[++i];     // โหมดทดสอบ: รหัสผ่านสำหรับเปิดไฟล์และสำหรับคำสั่งใส่รหัสผ่าน
     else if (a == L"--compare" && i + 1 < argc) g_testCompare = argv[++i];  // โหมดทดสอบ: ไฟล์ที่จะเปรียบเทียบด้วย
     else if (a == L"--printmode" && i + 1 < argc) printMode = argv[++i];   // โหมดทดสอบ: ตัวเลือกการพิมพ์ เช่น nup4,gray,rev,odd,booklet
+    else if (a == L"--split" && i + 1 < argc) splitTest = argv[++i];   // โหมดทดสอบ: --split "โหมด|ค่า|โฟลเดอร์" แยกไฟล์โดยไม่ถาม ผลอยู่ใน split.log ในโฟลเดอร์นั้น
     else if (a == L"--importsig" && i + 1 < argc) importSig = argv[++i];   // โหมดทดสอบ: นำเข้ารูปเป็นลายเซ็นแล้วออก
     else if (a == L"--demo") demo = true;
     else if (a == L"--saveto" && i + 1 < argc) saveto = argv[++i];
@@ -6720,6 +6840,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     if (printMode.find(L"odd") != std::wstring::npos) j.subset = 1;
     A.toast = RunPrint(j, printTo.c_str()) ? L"PRINT OK " + g_printErr : L"PRINT FAILED: " + g_printErr;
     WriteFileBytes(printTo + L".log", Bytes(A.toast.begin(), A.toast.end()));
+  }
+  if (!splitTest.empty() && A.pdf.IsOpen()) {
+    size_t p1 = splitTest.find(L'|'), p2 = splitTest.rfind(L'|');
+    std::wstring err, dir = splitTest.substr(p2 + 1);
+    auto parts = SplitPlan(_wtoi(splitTest.c_str()), splitTest.substr(p1 + 1, p2 - p1 - 1), err);
+    std::wstring log = err.empty() ? L"SPLIT " + std::to_wstring(WriteParts(parts, dir)) : L"ERROR: " + err;
+    WriteFileBytes(dir + L"\\split.log", Bytes(log.begin(), log.end()));
   }
   if (!shot.empty()) {  // โหมดทดสอบ: บันทึกภาพหน้าต่างแล้วปิด
     RECT cr; GetClientRect(A.hwnd, &cr);

@@ -7,6 +7,7 @@
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -321,6 +322,7 @@ struct ModalState {
   std::vector<std::vector<PointF>>* strokes = nullptr;
   bool drawing = false;
   RECT pad{};
+  std::function<void(int)> onCmd;   // ปุ่มอื่นนอกจาก ตกลง/ยกเลิก ของกล่องนั้น (ส่งรหัสปุ่มมา)
 };
 
 inline LRESULT CALLBACK ModalProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -328,6 +330,7 @@ inline LRESULT CALLBACK ModalProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_COMMAND:
       if (st && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)) { st->result = LOWORD(w); st->done = true; return 0; }
+      if (st && st->onCmd && HIWORD(w) == BN_CLICKED) { st->onCmd(LOWORD(w)); return 0; }
       if (st && LOWORD(w) == 100 && st->strokes) { st->strokes->clear(); InvalidateRect(h, nullptr, TRUE); return 0; }
       break;
     case WM_CLOSE:
