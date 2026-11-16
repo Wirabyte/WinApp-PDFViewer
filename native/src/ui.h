@@ -315,6 +315,16 @@ struct ScrollBar {
 };
 
 // ---------- modal helpers ----------
+// กล่องโต้ตอบกลางของโปรแกรม: สีตามธีม (พื้น ข้อความ ช่องพิมพ์ รายการ) และปุ่มที่โปรแกรมวาดเอง
+inline void DarkTitle(HWND h);
+inline COLORREF ModalBg() { return g_dark ? RGB(43, 45, 49) : RGB(255, 255, 255); }
+inline COLORREF ModalField() { return g_dark ? RGB(30, 31, 34) : RGB(255, 255, 255); }
+inline HBRUSH ModalBrush(bool field) {
+  static HBRUSH b[2] = {nullptr, nullptr}; static COLORREF c[2] = {0xFFFFFFFF, 0xFFFFFFFF};
+  COLORREF want = field ? ModalField() : ModalBg();
+  if (!b[field] || c[field] != want) { if (b[field]) DeleteObject(b[field]); b[field] = CreateSolidBrush(want); c[field] = want; }
+  return b[field];
+}
 struct ModalState {
   bool done = false;
   int result = 0;
@@ -336,9 +346,28 @@ inline LRESULT CALLBACK ModalProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
       if (st) { st->result = IDCANCEL; st->done = true; }
       return 0;
-    case WM_CTLCOLORSTATIC:
-      SetBkMode((HDC)w, TRANSPARENT);
-      return (LRESULT)GetStockObject(WHITE_BRUSH);
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN:
+      SetBkMode((HDC)w, TRANSPARENT); SetTextColor((HDC)w, TEXT);
+      return (LRESULT)ModalBrush(false);
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:
+      SetBkColor((HDC)w, ModalField()); SetTextColor((HDC)w, TEXT);
+      return (LRESULT)ModalBrush(true);
+    case WM_ERASEBKGND: { RECT cr; GetClientRect(h, &cr); FillRect((HDC)w, &cr, ModalBrush(false)); return 1; }
+    case WM_DRAWITEM: {  // ปุ่มของกล่องโต้ตอบ: วาดเองให้เข้ากับธีม ปุ่มหลักเป็นสีเน้น
+      DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)l;
+      if (di->CtlType != ODT_BUTTON) break;
+      bool primary = GetPropW(di->hwndItem, L"WPdfPrimary") != nullptr, down = (di->itemState & ODS_SELECTED) != 0;
+      bool off = (di->itemState & ODS_DISABLED) != 0, focus = (di->itemState & ODS_FOCUS) != 0;
+      RECT r = di->rcItem;
+      FillRect(di->hDC, &r, ModalBrush(false));
+      InflateRect(&r, -1, -1);
+      Color bd = C(focus ? ACCENT : LINE);
+      if (primary && !off) FillRound(di->hDC, r, S(6), C(down ? ACCENT_HOT : ACCENT));
+      else FillRound(di->hDC, r, S(6), C(down ? PRESS : ModalBg()), &bd);
+      wchar_t t[160] = L""; GetWindowTextW(di->hwndItem, t, 160);
+      Text(di->hDC, t, r, off ? DISABLED : primary ? ON_ACCENT : TEXT, DT_CENTER, g_fontBold);
+      return TRUE;
+    }
     case WM_LBUTTONDOWN:
       if (st && st->strokes) {
         POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -418,13 +447,20 @@ inline HWND CreateModal(HWND owner, const wchar_t* title, int w, int h, ModalSta
   HWND d = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WPdfModal", title, WS_POPUP | WS_CAPTION | WS_SYSMENU,
                            o.left + (o.right - o.left - ww) / 2, o.top + (o.bottom - o.top - hh) / 2, ww, hh, owner, nullptr, inst, nullptr);
   SetWindowLongPtrW(d, GWLP_USERDATA, (LONG_PTR)st);
+  DarkTitle(d);
   return d;
 }
 
 inline HWND Child(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
-  HWND c = CreateWindowExW(wcscmp(cls, L"EDIT") == 0 ? WS_EX_CLIENTEDGE : 0, cls, text, WS_CHILD | WS_VISIBLE | style,
+  // ปุ่มกดธรรมดาเปลี่ยนเป็นแบบที่กล่องโต้ตอบวาดเอง (ดู WM_DRAWITEM ใน ModalProc); ช่องพิมพ์ใช้ขอบเรียบแทนขอบนูนสีสว่าง
+  DWORD type = style & 0xF;
+  bool push = wcscmp(cls, L"BUTTON") == 0 && (type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON);
+  if (push) style = (style & ~0xFul) | BS_OWNERDRAW;
+  if (wcscmp(cls, L"EDIT") == 0) style |= WS_BORDER;
+  HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
                            S(x), S(y), S(w), S(h), parent, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
   SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+  if (push && type == BS_DEFPUSHBUTTON) SetPropW(c, L"WPdfPrimary", (HANDLE)1);
   return c;
 }
 

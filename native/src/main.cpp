@@ -3265,45 +3265,7 @@ static void AddWatermark() {
 enum { DF_HEAD, DF_TEXT, DF_CHECK, DF_COMBO, DF_NOTE, DF_PASS };
 struct DlgField { int kind; std::wstring label; std::wstring* text = nullptr; int* value = nullptr; std::vector<std::wstring> items; HWND h = nullptr; };
 /** แสดงกล่องตั้งค่า; คืน true เมื่อกดตกลง และเขียนค่ากลับลงตัวแปรของแต่ละช่อง. โหมดทดสอบใช้ค่าเริ่มต้นโดยไม่แสดงกล่อง */
-static bool FieldsDialog(const wchar_t* title, std::vector<DlgField>& f, const wchar_t* okText = nullptr, int width = 480) {
-  if (g_quiet) return true;
-  int h = 14, lw = 176;
-  for (auto& d : f) h += d.kind == DF_HEAD ? 30 : d.kind == DF_NOTE ? 24 : d.kind == DF_CHECK ? 28 : 32;
-  h += 54;
-  ModalState st;
-  HWND dlg = CreateModal(A.hwnd, title, width, h, &st);
-  int y = 14;
-  for (auto& d : f) {
-    switch (d.kind) {
-      case DF_HEAD: { HWND c = Child(dlg, L"STATIC", d.label.c_str(), 0, 16, y + 6, width - 32, 22, -1); SendMessageW(c, WM_SETFONT, (WPARAM)g_fontBold, TRUE); y += 30; break; }
-      case DF_NOTE: Child(dlg, L"STATIC", d.label.c_str(), 0, 16, y + 2, width - 32, 20, -1); y += 24; break;
-      case DF_CHECK:
-        d.h = Child(dlg, L"BUTTON", d.label.c_str(), WS_TABSTOP | BS_AUTOCHECKBOX, 16, y, width - 32, 24, -1);
-        SendMessageW(d.h, BM_SETCHECK, d.value && *d.value ? BST_CHECKED : BST_UNCHECKED, 0); y += 28; break;
-      case DF_COMBO:
-        Child(dlg, L"STATIC", d.label.c_str(), 0, 16, y + 4, lw - 8, 20, -1);
-        d.h = Child(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 16 + lw, y, width - 32 - lw, 300, -1);
-        for (auto& s : d.items) SendMessageW(d.h, CB_ADDSTRING, 0, (LPARAM)s.c_str());
-        SendMessageW(d.h, CB_SETCURSEL, d.value ? *d.value : 0, 0); y += 32; break;
-      default:
-        Child(dlg, L"STATIC", d.label.c_str(), 0, 16, y + 4, lw - 8, 20, -1);
-        d.h = Child(dlg, L"EDIT", d.text ? d.text->c_str() : L"", WS_TABSTOP | ES_AUTOHSCROLL | (d.kind == DF_PASS ? ES_PASSWORD : 0), 16 + lw, y, width - 32 - lw, 24, -1);
-        if (!st.edit) st.edit = d.h;
-        y += 32;
-    }
-  }
-  Child(dlg, L"BUTTON", okText ? okText : T(L"ตกลง"), WS_TABSTOP | BS_DEFPUSHBUTTON, width - 16 - 96 - 8 - 96, h - 42, 96, 28, IDOK);
-  Child(dlg, L"BUTTON", T(L"ยกเลิก"), WS_TABSTOP, width - 16 - 96, h - 42, 96, 28, IDCANCEL);
-  if (st.edit) { SetFocus(st.edit); SendMessageW(st.edit, EM_SETSEL, 0, -1); }
-  bool ok = RunModal(A.hwnd, dlg, &st) == IDOK;
-  if (ok) for (auto& d : f) {
-    if (d.kind == DF_CHECK && d.value) *d.value = SendMessageW(d.h, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    else if (d.kind == DF_COMBO && d.value) *d.value = max(0, (int)SendMessageW(d.h, CB_GETCURSEL, 0, 0));
-    else if ((d.kind == DF_TEXT || d.kind == DF_PASS) && d.text) { int n = GetWindowTextLengthW(d.h); d.text->assign(n, L'\0'); if (n) GetWindowTextW(d.h, &(*d.text)[0], n + 1); }
-  }
-  DestroyWindow(dlg);
-  return ok;
-}
+static bool FieldsDialog(const wchar_t* title, std::vector<DlgField>& f, const wchar_t* okText = nullptr, int width = 480);   // ตัวจริงอยู่ถัดจากหน้าตั้งค่า: วาดเองตามธีม
 static void SplitDoc() {
   static int mode = 0;
   static std::wstring arg = L"1";
@@ -4397,11 +4359,12 @@ static void MenuDraw(DRAWITEMSTRUCT* di);
 static void MenuApplyTheme(HMENU m);
 static void MenuFree();
 enum { PK_GROUP, PK_COMBO, PK_CHECK, PK_TEXT, PK_NOTE, PK_BUTTON };
-struct PrefItem { int cat, kind; std::wstring label; int* iv = nullptr; std::wstring* sv = nullptr; std::vector<std::wstring> items; RECT rc{}, box{}; bool off = false; };
+struct PrefItem { int cat, kind; std::wstring label; int* iv = nullptr; std::wstring* sv = nullptr; std::vector<std::wstring> items; RECT rc{}, box{}; bool off = false, pass = false; HWND edit = nullptr; };
 struct PrefState {
   std::vector<PrefItem>* items = nullptr; std::vector<std::wstring> cats;
-  HWND wnd = nullptr, edit = nullptr; HBRUSH editBrush = nullptr;
+  HWND wnd = nullptr; HBRUSH editBrush = nullptr;
   int cat = 0, hotCat = -1, hotItem = -1, hotBtn = -1; bool done = false, ok = false, tracking = false;
+  bool single = false; std::wstring okText; int contentBottom = 0;   // single = กล่องตั้งค่าแบบหน้าเดียว ไม่มีรายการหมวดหมู่
   RECT rcList{}, rcOk{}, rcCancel{};
 };
 static COLORREF PrefBg() { return g_dark ? RGB(43, 45, 49) : RGB(255, 255, 255); }
@@ -4415,9 +4378,8 @@ static void PrefLayout(PrefState& st) {
   st.rcList = RECT{S(16), S(16), S(222), foot - S(16)};
   st.rcOk = RECT{cr.right - S(16) - S(104) - S(10) - S(104), foot + S(13), cr.right - S(16) - S(104) - S(10), foot + S(47)};
   st.rcCancel = RECT{cr.right - S(16) - S(104), foot + S(13), cr.right - S(16), foot + S(47)};
-  int gx = S(242), gr = cr.right - S(20), y = S(64);
+  int gx = st.single ? S(20) : S(242), gr = cr.right - S(20), y = st.single ? S(18) : S(64);
   PrefItem* group = nullptr;
-  bool editShown = false;
   auto closeGroup = [&]() { if (group) { group->box.bottom = y + S(6); y += S(22); } group = nullptr; };
   for (auto& it : *st.items) {
     it.rc = RECT{}; it.box = RECT{};
@@ -4426,7 +4388,7 @@ static void PrefLayout(PrefState& st) {
     switch (it.kind) {
       case PK_GROUP:
         closeGroup();
-        it.rc = RECT{gx, y, gr, y + S(24)}; y += S(28);
+        if (!it.label.empty()) { it.rc = RECT{gx, y, gr, y + S(24)}; y += S(28); }
         it.box = RECT{gx, y, gr, y}; y += S(6);
         group = &it;
         continue;
@@ -4438,15 +4400,15 @@ static void PrefLayout(PrefState& st) {
     it.rc = RECT{gx + S(6), y, gr - S(6), y + h};
     if (it.kind == PK_COMBO || it.kind == PK_TEXT) it.box = RECT{gr - S(14) - S(270), y + S(5), gr - S(14), y + h - S(5)};
     if (it.kind == PK_BUTTON) it.box = RECT{gx + S(14), y + S(7), gx + S(14) + S(280), y + h - S(7)};
-    if (it.kind == PK_TEXT && st.edit) {
+    if (it.kind == PK_TEXT && it.edit) {
       int eh = S(20);
-      MoveWindow(st.edit, it.box.left + S(10), (it.box.top + it.box.bottom - eh) / 2, it.box.right - it.box.left - S(20), eh, TRUE);
-      editShown = true;
+      MoveWindow(it.edit, it.box.left + S(10), (it.box.top + it.box.bottom - eh) / 2, it.box.right - it.box.left - S(20), eh, TRUE);
     }
     y += h;
   }
   closeGroup();
-  if (st.edit) ShowWindow(st.edit, editShown ? SW_SHOW : SW_HIDE);
+  st.contentBottom = y;
+  for (auto& it : *st.items) if (it.edit) ShowWindow(it.edit, it.cat == st.cat ? SW_SHOW : SW_HIDE);
 }
 static void PrefPaint(PrefState& st, HDC dc) {
   RECT cr; GetClientRect(st.wnd, &cr);
@@ -4456,8 +4418,8 @@ static void PrefPaint(PrefState& st, HDC dc) {
   RECT fl{0, foot.top, cr.right, foot.top + 1}; FillRc(dc, fl, LINE);
   Color bd = C(LINE);
   // --- รายการหมวดหมู่ ---
-  FillRound(dc, st.rcList, S(8), C(PrefCard()), &bd);
-  for (int i = 0; i < (int)st.cats.size(); i++) {
+  if (!st.single) FillRound(dc, st.rcList, S(8), C(PrefCard()), &bd);
+  for (int i = 0; i < (int)st.cats.size() && !st.single; i++) {
     RECT r = PrefCatRect(st, i);
     bool sel = i == st.cat;
     if (sel) FillRound(dc, r, S(6), C(ACCENT_SOFT)); else if (i == st.hotCat) FillRound(dc, r, S(6), C(HOVER));
@@ -4467,7 +4429,7 @@ static void PrefPaint(PrefState& st, HDC dc) {
   }
   // --- ชื่อหมวด และกลุ่มของค่า ---
   RECT title{S(242), S(16), cr.right - S(20), S(52)};
-  Text(dc, st.cats[st.cat], title, TEXT, DT_LEFT, g_fontTitle);
+  if (!st.single) Text(dc, st.cats[st.cat], title, TEXT, DT_LEFT, g_fontTitle);
   int idx = -1;
   for (auto& it : *st.items) {
     idx++;
@@ -4475,7 +4437,7 @@ static void PrefPaint(PrefState& st, HDC dc) {
     bool hot = idx == st.hotItem && !it.off;
     switch (it.kind) {
       case PK_GROUP: {
-        Text(dc, it.label, it.rc, MUTED, DT_LEFT, g_fontBold);
+        if (!it.label.empty()) Text(dc, it.label, it.rc, MUTED, DT_LEFT, g_fontBold);
         FillRound(dc, it.box, S(8), C(PrefCard()), &bd);
         break;
       }
@@ -4493,7 +4455,7 @@ static void PrefPaint(PrefState& st, HDC dc) {
       case PK_TEXT: {
         RECT lr{it.rc.left + S(10), it.rc.top, it.box.left - S(10), it.rc.bottom};
         Text(dc, it.label, lr, TEXT);
-        Color fb = C(st.edit && GetFocus() == st.edit ? ACCENT : LINE);
+        Color fb = C(it.edit && GetFocus() == it.edit ? ACCENT : LINE);
         FillRound(dc, it.box, S(6), C(PrefField()), &fb);
         break;
       }
@@ -4523,14 +4485,14 @@ static void PrefPaint(PrefState& st, HDC dc) {
   }
   // --- ปุ่มด้านล่าง ---
   FillRound(dc, st.rcOk, S(6), C(st.hotBtn == 0 ? ACCENT_HOT : ACCENT));
-  Text(dc, T(L"ตกลง"), st.rcOk, ON_ACCENT, DT_CENTER, g_fontBold);
+  Text(dc, st.okText.empty() ? std::wstring(T(L"ตกลง")) : st.okText, st.rcOk, ON_ACCENT, DT_CENTER, g_fontBold);
   FillRound(dc, st.rcCancel, S(6), C(st.hotBtn == 1 ? HOVER : PrefBg()), &bd);
   Text(dc, T(L"ยกเลิก"), st.rcCancel, TEXT, DT_CENTER, g_fontBold);
 }
 /** รายการที่อยู่ใต้เมาส์: คืนดัชนีของค่าที่กดได้ (-1 = ไม่มี) และบอกหมวดหรือปุ่มที่ชี้อยู่ */
 static int PrefHit(PrefState& st, POINT p, int* cat, int* btn) {
   *cat = -1; *btn = PtInRect(&st.rcOk, p) ? 0 : PtInRect(&st.rcCancel, p) ? 1 : -1;
-  for (int i = 0; i < (int)st.cats.size(); i++) { RECT r = PrefCatRect(st, i); if (PtInRect(&r, p)) *cat = i; }
+  for (int i = 0; i < (int)st.cats.size() && !st.single; i++) { RECT r = PrefCatRect(st, i); if (PtInRect(&r, p)) *cat = i; }
   int idx = -1;
   for (auto& it : *st.items) {
     idx++;
@@ -4721,14 +4683,100 @@ static LRESULT CALLBACK PrefProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MEASUREITEM: if (((MEASUREITEMSTRUCT*)l)->CtlType == ODT_MENU) { MenuMeasure((MEASUREITEMSTRUCT*)l); return TRUE; } break;
     case WM_DRAWITEM: if (((DRAWITEMSTRUCT*)l)->CtlType == ODT_MENU) { MenuDraw((DRAWITEMSTRUCT*)l); return TRUE; } break;
-    case WM_COMMAND: if ((HWND)l == st->edit && (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)) InvalidateRect(h, nullptr, FALSE); break;
+    case WM_COMMAND: if (l && (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS)) InvalidateRect(h, nullptr, FALSE); break;
     case WM_CTLCOLOREDIT: SetBkColor((HDC)w, PrefField()); SetTextColor((HDC)w, TEXT); return (LRESULT)st->editBrush;
     case WM_CLOSE: st->done = true; return 0;
   }
   return DefWindowProcW(h, m, w, l);
 }
-/** สีระบายช่องฟอร์มตามค่าที่ตั้ง (ใช้ตอนเปิดเอกสารและตอนเปลี่ยนค่า) */
-static void ApplyFormLook(PdfDoc& d) {
+/** เปิดหน้าต่างค่าที่โปรแกรมวาดเองตามธีม. single = หน้าเดียวไม่มีรายการหมวดหมู่ (ความสูงปรับตามเนื้อหา)
+    ช่องติ๊กและรายการเลือกเขียนค่าผ่านตัวชี้ทันที ส่วนช่องพิมพ์เขียนกลับเมื่อกดตกลง. คืน true เมื่อกดตกลง */
+static bool RunPrefWindow(const wchar_t* title, std::vector<PrefItem>& items, const std::vector<std::wstring>& cats, int& cat, bool single, const wchar_t* okText, int width) {
+  static bool reg = false;
+  HINSTANCE inst = GetModuleHandleW(nullptr);
+  if (!reg) { WNDCLASSW wc{}; wc.lpfnWndProc = PrefProc; wc.hInstance = inst; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.lpszClassName = L"WPdfPrefs"; RegisterClassW(&wc); reg = true; }
+  PrefState st; st.items = &items; st.cats = cats; st.cat = cat; st.single = single;
+  if (okText) st.okText = okText;
+  const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+  RECT o; GetWindowRect(A.hwnd, &o);
+  auto place = [&](HWND d, int clientH) {
+    RECT r{0, 0, S(width), clientH}; AdjustWindowRect(&r, style, FALSE);
+    int ww = r.right - r.left, wh = r.bottom - r.top;
+    SetWindowPos(d, nullptr, o.left + (o.right - o.left - ww) / 2, max(0L, o.top + (o.bottom - o.top - wh) / 2), ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+  };
+  HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WPdfPrefs", title, style, 0, 0, 100, 100, A.hwnd, nullptr, inst, nullptr);
+  st.wnd = dlg;
+  st.editBrush = CreateSolidBrush(PrefField());
+  for (auto& it : items) {
+    if (it.kind != PK_TEXT) continue;
+    it.edit = CreateWindowExW(0, L"EDIT", it.sv ? it.sv->c_str() : L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | (it.pass ? ES_PASSWORD : 0), 0, 0, 10, 10, dlg, nullptr, inst, nullptr);
+    SendMessageW(it.edit, WM_SETFONT, (WPARAM)g_font, TRUE);
+  }
+  SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)&st);
+  DarkTitle(dlg);
+  place(dlg, S(540));
+  PrefLayout(st);
+  if (single) { place(dlg, st.contentBottom + S(60)); PrefLayout(st); }   // สูงพอดีกับเนื้อหา
+
+  EnableWindow(A.hwnd, FALSE);
+  ShowWindow(dlg, SW_SHOW);
+  std::vector<HWND> edits;
+  for (auto& it : items) if (it.edit) edits.push_back(it.edit);
+  if (single && !edits.empty()) { SetFocus(edits[0]); SendMessageW(edits[0], EM_SETSEL, 0, -1); } else SetFocus(dlg);
+  if (!g_pickTest.empty()) for (auto& it : items) if (it.cat == st.cat && it.kind == PK_COMBO && it.items.size() > 20) { PostMessageW(dlg, WM_LBUTTONDOWN, 0, MAKELPARAM(it.box.left + 20, it.box.top + 8)); break; }
+  MSG msg;
+  while (!st.done) {
+    BOOL got = GetMessageW(&msg, nullptr, 0, 0);
+    if (got <= 0) { if (got == 0) PostQuitMessage((int)msg.wParam); break; }
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) break;
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) { st.ok = true; break; }
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) {  // Tab: ไปช่องพิมพ์ถัดไปของหมวดที่แสดงอยู่ (Shift+Tab ย้อนกลับ)
+      std::vector<HWND> vis;
+      for (HWND e : edits) if (IsWindowVisible(e)) vis.push_back(e);
+      if (!vis.empty()) {
+        int cur = -1; for (int i = 0; i < (int)vis.size(); i++) if (vis[i] == GetFocus()) cur = i;
+        int n = (int)vis.size(), next = cur < 0 ? 0 : (cur + (GetKeyState(VK_SHIFT) < 0 ? n - 1 : 1)) % n;
+        SetFocus(vis[next]); SendMessageW(vis[next], EM_SETSEL, 0, -1);
+      }
+      continue;
+    }
+    if (!single && msg.message == WM_KEYDOWN && msg.hwnd == dlg && (msg.wParam == VK_DOWN || msg.wParam == VK_UP)) {  // ลูกศรขึ้นลง: เปลี่ยนหมวด
+      st.cat = min((int)cats.size() - 1, max(0, st.cat + (msg.wParam == VK_DOWN ? 1 : -1)));
+      PrefLayout(st); InvalidateRect(dlg, nullptr, FALSE);
+      continue;
+    }
+    TranslateMessage(&msg); DispatchMessageW(&msg);
+  }
+  if (st.ok) for (auto& it : items) if (it.edit && it.sv) { int n = GetWindowTextLengthW(it.edit); it.sv->assign(n, L'\0'); if (n) GetWindowTextW(it.edit, &(*it.sv)[0], n + 1); }
+  cat = st.cat;
+  EnableWindow(A.hwnd, TRUE);
+  SetForegroundWindow(A.hwnd);
+  DestroyWindow(dlg);
+  DeleteObject(st.editBrush);
+  for (auto& it : items) it.edit = nullptr;
+  return st.ok;
+}
+/** กล่องตั้งค่าแบบรายการช่อง (ครอบตัดหน้า หัวท้ายกระดาษ รหัสผ่าน ลดขนาดไฟล์ ลิงก์ ฯลฯ): หน้าตาเดียวกับหน้าตั้งค่า สีตามธีม
+    คืน true เมื่อกดตกลง และเขียนค่ากลับลงตัวแปรของแต่ละช่อง (กดยกเลิก = ไม่เปลี่ยนค่าใด). โหมดทดสอบใช้ค่าเริ่มต้นโดยไม่แสดงกล่อง */
+static bool FieldsDialog(const wchar_t* title, std::vector<DlgField>& f, const wchar_t* okText, int width) {
+  if (g_quiet) return true;
+  std::vector<int> iv(f.size(), 0); std::vector<std::wstring> sv(f.size());
+  std::vector<PrefItem> items;
+  if (f.empty() || f[0].kind != DF_HEAD) items.push_back(PrefItem{0, PK_GROUP, L""});
+  for (size_t i = 0; i < f.size(); i++) {
+    DlgField& d = f[i];
+    PrefItem it{0, d.kind == DF_HEAD ? PK_GROUP : d.kind == DF_CHECK ? PK_CHECK : d.kind == DF_COMBO ? PK_COMBO : d.kind == DF_NOTE ? PK_NOTE : PK_TEXT, d.label};
+    if (d.value) { iv[i] = *d.value; it.iv = &iv[i]; }
+    if (d.text) { sv[i] = *d.text; it.sv = &sv[i]; }
+    it.items = d.items; it.pass = d.kind == DF_PASS;
+    items.push_back(it);
+  }
+  int cat = 0;
+  if (!RunPrefWindow(title, items, {}, cat, true, okText, max(580, width + 90))) return false;
+  for (size_t i = 0; i < f.size(); i++) { if (f[i].value) *f[i].value = iv[i]; if (f[i].text) *f[i].text = sv[i]; }
+  return true;
+}
+/** สีระบายช่องฟอร์มตามค่าที่ตั้ง (ใช้ตอนเปิดเอกสารและตอนเปลี่ยนค่า) */static void ApplyFormLook(PdfDoc& d) {
   if (!d.form) return;
   static const COLORREF COL[3] = {RGB(191, 215, 255), RGB(255, 238, 160), RGB(190, 235, 200)};
   FPDF_SetFormFieldHighlightColor(d.form, FPDF_FORMFIELD_UNKNOWN, COL[min(2, max(0, g_formColor))]);
@@ -4814,51 +4862,13 @@ static void ShowPreferences() {
     {CAT_PRIVACY, PK_NOTE, T(L"โปรแกรมไม่ส่งข้อมูลใดออกนอกเครื่อง ค่าทั้งหมดเก็บในบัญชีผู้ใช้ Windows ของคุณ")}};
   for (auto& it : items) if (it.kind == PK_BUTTON) it.off = g_recent.empty();
 
-  static bool reg = false;
-  HINSTANCE inst = GetModuleHandleW(nullptr);
-  if (!reg) { WNDCLASSW wc{}; wc.lpfnWndProc = PrefProc; wc.hInstance = inst; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.lpszClassName = L"WPdfPrefs"; RegisterClassW(&wc); reg = true; }
-  PrefState st; st.items = &items;
-  for (int i = 0; i < CAT_COUNT; i++) st.cats.push_back(cats[i]);
+  std::vector<std::wstring> catNames;
+  for (int i = 0; i < CAT_COUNT; i++) catNames.push_back(cats[i]);
   static int lastCat = 0;
-  st.cat = g_prefsTestCat >= 0 && g_prefsTestCat < CAT_COUNT ? g_prefsTestCat : lastCat;
-  RECT o; GetWindowRect(A.hwnd, &o);
-  RECT r{0, 0, S(820), S(540)}; AdjustWindowRect(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE);
-  int ww = r.right - r.left, wh = r.bottom - r.top;
-  HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WPdfPrefs", T(L"การตั้งค่า"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-                             o.left + (o.right - o.left - ww) / 2, max(0L, o.top + (o.bottom - o.top - wh) / 2), ww, wh, A.hwnd, nullptr, inst, nullptr);
-  st.wnd = dlg;
-  st.editBrush = CreateSolidBrush(PrefField());
-  st.edit = CreateWindowExW(0, L"EDIT", author.c_str(), WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 10, 10, dlg, (HMENU)(INT_PTR)902, inst, nullptr);
-  SendMessageW(st.edit, WM_SETFONT, (WPARAM)g_font, TRUE);
-  SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)&st);
-  DarkTitle(dlg);
-  PrefLayout(st);
-
-  EnableWindow(A.hwnd, FALSE);
-  ShowWindow(dlg, SW_SHOW);
-  SetFocus(dlg);
-  if (!g_pickTest.empty()) for (auto& it : items) if (it.cat == st.cat && it.kind == PK_COMBO && it.items.size() > 20) { PostMessageW(dlg, WM_LBUTTONDOWN, 0, MAKELPARAM(it.box.left + 20, it.box.top + 8)); break; }
-  MSG msg;
-  while (!st.done) {
-    BOOL got = GetMessageW(&msg, nullptr, 0, 0);
-    if (got <= 0) { if (got == 0) PostQuitMessage((int)msg.wParam); break; }
-    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) break;
-    if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) { st.ok = true; break; }
-    if (msg.message == WM_KEYDOWN && msg.hwnd == dlg && (msg.wParam == VK_DOWN || msg.wParam == VK_UP)) {  // ลูกศรขึ้นลง: เปลี่ยนหมวด
-      st.cat = min(CAT_COUNT - 1, max(0, st.cat + (msg.wParam == VK_DOWN ? 1 : -1)));
-      PrefLayout(st); InvalidateRect(dlg, nullptr, FALSE);
-      continue;
-    }
-    TranslateMessage(&msg); DispatchMessageW(&msg);
-  }
-  if (st.ok) { int n = GetWindowTextLengthW(st.edit); author.assign(n, L'\0'); if (n) GetWindowTextW(st.edit, &author[0], n + 1); }
-  lastCat = st.cat;
-  EnableWindow(A.hwnd, TRUE);
-  SetForegroundWindow(A.hwnd);
-  DestroyWindow(dlg);
-  DeleteObject(st.editBrush);
-  if (!st.ok) return;
-
+  int cat = g_prefsTestCat >= 0 && g_prefsTestCat < CAT_COUNT ? g_prefsTestCat : lastCat;
+  bool ok = RunPrefWindow(T(L"การตั้งค่า"), items, catNames, cat, false, nullptr, 820);
+  lastCat = cat;
+  if (!ok) return;
   // --- นำค่าไปใช้และบันทึก ---
   g_remWin = remWin; g_startPane = startPane; g_askLinks = askLinks; g_zoomOpen = zoom; g_lcdText = lcd; g_defTool = tool;
   g_author = author; g_authorPc = authorPc; g_formHL = hl; g_formColor = formColor;
@@ -6697,7 +6707,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   g_zoomOpen = min(3, max(0, GetSetting(L"ZoomOpen", 0))); g_defTool = GetSetting(L"DefTool", 0) == 1; g_formHL = GetSetting(L"FormHL", 1) != 0; g_author = GetSettingStr(L"Author");
   A.cols = GetSetting(L"Cols", 1) == 2 ? 2 : 1; A.cover = GetSetting(L"Cover", 0) != 0; A.continuous = GetSetting(L"Continuous", 1) != 0;
   int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  std::wstring file, title, shot, saveto; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
+  std::wstring file, title, shot, saveto; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest, mergeTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
   for (int i = 1; i < argc; i++) {
     std::wstring a = argv[i];
     if (a == L"--temp" && i + 1 < argc) { temp = true; file = argv[++i]; }
@@ -6723,6 +6733,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     else if (a == L"--password" && i + 1 < argc) g_testPw = argv[++i];     // โหมดทดสอบ: รหัสผ่านสำหรับเปิดไฟล์และสำหรับคำสั่งใส่รหัสผ่าน
     else if (a == L"--compare" && i + 1 < argc) g_testCompare = argv[++i];  // โหมดทดสอบ: ไฟล์ที่จะเปรียบเทียบด้วย
     else if (a == L"--printmode" && i + 1 < argc) printMode = argv[++i];   // โหมดทดสอบ: ตัวเลือกการพิมพ์ เช่น nup4,gray,rev,odd,booklet
+    else if (a == L"--mergetest" && i + 1 < argc) mergeTest = argv[++i];   // โหมดทดสอบ: เปิดหน้าต่างรายการรวมไฟล์ด้วยไฟล์เหล่านี้ (คั่นด้วย |) โดยไม่ผ่านหน้าต่างเลือกไฟล์
     else if (a == L"--split" && i + 1 < argc) splitTest = argv[++i];   // โหมดทดสอบ: --split "โหมด|ค่า|โฟลเดอร์" แยกไฟล์โดยไม่ถาม ผลอยู่ใน split.log ในโฟลเดอร์นั้น
     else if (a == L"--importsig" && i + 1 < argc) importSig = argv[++i];   // โหมดทดสอบ: นำเข้ารูปเป็นลายเซ็นแล้วออก
     else if (a == L"--demo") demo = true;
@@ -6840,6 +6851,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     if (printMode.find(L"odd") != std::wstring::npos) j.subset = 1;
     A.toast = RunPrint(j, printTo.c_str()) ? L"PRINT OK " + g_printErr : L"PRINT FAILED: " + g_printErr;
     WriteFileBytes(printTo + L".log", Bytes(A.toast.begin(), A.toast.end()));
+  }
+  if (!mergeTest.empty()) {
+    std::vector<std::wstring> mf;
+    for (size_t pos = 0; pos <= mergeTest.size();) { size_t e = mergeTest.find(L'|', pos); if (e == std::wstring::npos) e = mergeTest.size(); mf.push_back(mergeTest.substr(pos, e - pos)); pos = e + 1; }
+    if (A.pdf.IsOpen()) mf.insert(mf.begin(), L"");
+    if (MergeDialog(mf)) BuildFromFiles(mf, true, T(L"ไฟล์ที่รวมแล้ว"));
   }
   if (!splitTest.empty() && A.pdf.IsOpen()) {
     size_t p1 = splitTest.find(L'|'), p2 = splitTest.rfind(L'|');
