@@ -3928,13 +3928,13 @@ static void PrintCollect(PrintJob& j) {
 }
 static void PrintPaintPreview(PrintJob& j, HDC dc) {
   RECT r = j.rcPrev;
-  FillRc(dc, r, RGB(232, 234, 238));
+  FillRc(dc, r, g_dark ? RGB(28, 29, 32) : RGB(232, 234, 238));
   if (j.sheets.empty()) return;
   const PaperInfo& p = j.paper[SheetOrient(j, j.sheets[j.preview])];
   int aw = r.right - r.left - S(32), ah = r.bottom - r.top - S(32);
   double k = min(aw / p.w, ah / p.h);   // พิกเซลต่อนิ้วของภาพตัวอย่าง
   int pw = max(1, (int)(p.w * k)), ph = max(1, (int)(p.h * k)), px = r.left + (r.right - r.left - pw) / 2, py = r.top + (r.bottom - r.top - ph) / 2;
-  RECT shadow{px + S(3), py + S(3), px + pw + S(3), py + ph + S(3)}; FillRc(dc, shadow, RGB(200, 204, 212));
+  RECT shadow{px + S(3), py + S(3), px + pw + S(3), py + ph + S(3)}; FillRc(dc, shadow, g_dark ? RGB(14, 14, 16) : RGB(200, 204, 212));
   if (!j.bmpValid || j.bmpW != pw || j.bmpH != ph) {  // วาดกระดาษทั้งแผ่นเก็บไว้ จะได้ไม่ต้องวาดใหม่ทุกครั้งที่หน้าต่างถูกบัง
     if (j.bmp) DeleteObject(j.bmp);
     HDC mem = CreateCompatibleDC(dc);
@@ -4002,8 +4002,22 @@ static LRESULT CALLBACK PrintProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       break;
     }
     case WM_CLOSE: j->done = true; return 0;
-    case WM_CTLCOLORSTATIC: SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetStockObject(WHITE_BRUSH);
-    case WM_ERASEBKGND: { RECT cr; GetClientRect(h, &cr); FillRc((HDC)w, cr, RGB(255, 255, 255)); return 1; }
+    // สีตามธีม: ข้อความ ช่องพิมพ์ รายการ ปุ่ม ช่องติ๊ก และปุ่มตัวเลือก วาดด้วยตัวช่วยชุดเดียวกับกล่องโต้ตอบอื่น
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: SetBkMode((HDC)w, TRANSPARENT); SetTextColor((HDC)w, TEXT); return (LRESULT)ModalBrush(false);
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: SetBkColor((HDC)w, ModalField()); SetTextColor((HDC)w, TEXT); return (LRESULT)ModalBrush(true);
+    case WM_ERASEBKGND: { RECT cr; GetClientRect(h, &cr); FillRc((HDC)w, cr, ModalBg()); return 1; }
+    case WM_DRAWITEM: if (((DRAWITEMSTRUCT*)l)->CtlType == ODT_BUTTON) { DrawModalButton((DRAWITEMSTRUCT*)l); return TRUE; } break;
+    case WM_NOTIFY: {
+      NMHDR* nh = (NMHDR*)l;
+      if (nh->code == NM_CUSTOMDRAW) {
+        NMCUSTOMDRAW* cd = (NMCUSTOMDRAW*)l;
+        DWORD type = GetWindowLongW(nh->hwndFrom, GWL_STYLE) & 0xF;
+        if (type == BS_AUTOCHECKBOX || type == BS_AUTORADIOBUTTON) {
+          if (cd->dwDrawStage == CDDS_PREPAINT) { DrawModalCheck(nh->hwndFrom, cd->hdc, cd->rc); return CDRF_SKIPDEFAULT; }
+        }
+      }
+      break;
+    }
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); PrintPaintPreview(*j, dc); EndPaint(h, &ps); return 0; }
   }
   return DefWindowProcW(h, m, w, l);
@@ -4033,11 +4047,20 @@ static bool PrintDialog(PrintJob& j) {
   j.wnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WPdfPrint", T(L"พิมพ์"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
                           o.left + (o.right - o.left - ww) / 2, max(0L, o.top + (o.bottom - o.top - wh) / 2), ww, wh, A.hwnd, nullptr, inst, nullptr);
   SetWindowLongPtrW(j.wnd, GWLP_USERDATA, (LONG_PTR)&j);
-  HFONT uiFont = CreateFontW(-MulDiv(9, g_dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-  HFONT uiBold = CreateFontW(-MulDiv(9, g_dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+  DarkTitle(j.wnd);
+  HFONT uiFont = g_font, uiBold = g_fontBold;   // ฟอนต์เดียวกับส่วนอื่นของโปรแกรม
   auto ctl = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT f = nullptr) {
-    HWND c = CreateWindowExW(lstrcmpW(cls, L"EDIT") == 0 ? WS_EX_CLIENTEDGE : 0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), j.wnd, (HMENU)(INT_PTR)id, inst, nullptr);
+    // ปุ่มกดวาดเองตามธีม (WM_DRAWITEM); ช่องพิมพ์ใช้ขอบเรียบ; รายการเลือกวาดช่องปิดเอง (ThemeCombo)
+    bool button = lstrcmpW(cls, L"BUTTON") == 0, edit = lstrcmpW(cls, L"EDIT") == 0, combo = lstrcmpW(cls, L"COMBOBOX") == 0;
+    DWORD type = style & 0xF;
+    bool push = button && (type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON);
+    if (push) style = (style & ~0xFul) | BS_OWNERDRAW;
+    if (edit) style |= WS_BORDER;
+    if (lstrcmpW(cls, L"STATIC") == 0 && h <= 18) { y -= 1; h = 22; }   // ฟอนต์ของโปรแกรมสูงกว่า Segoe UI: ป้ายข้อความต้องสูงพอไม่ให้ถูกตัด
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), j.wnd, (HMENU)(INT_PTR)id, inst, nullptr);
     SendMessageW(c, WM_SETFONT, (WPARAM)(f ? f : uiFont), TRUE);
+    if (push && type == BS_DEFPUSHBUTTON) SetPropW(c, L"WPdfPrimary", (HANDLE)1);
+    if (combo) ThemeCombo(c);
     return c;
   };
   auto combo = [&](int x, int y, int w, int id, std::initializer_list<const wchar_t*> items, int sel = 0) {
@@ -4050,15 +4073,15 @@ static bool PrintDialog(PrintJob& j) {
   // --- เครื่องพิมพ์ ---
   ctl(L"STATIC", T(L"เครื่องพิมพ์"), 0, x, y, W, 18, -1, uiBold); y += 21;
   j.cbPrinter = ctl(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, x, y, 222, 300, 101);
-  ctl(L"BUTTON", T(L"คุณสมบัติ…"), WS_TABSTOP, x + 230, y - 1, 110, 26, 203); y += 31;
+  ctl(L"BUTTON", T(L"คุณสมบัติ…"), WS_TABSTOP, x + 230, y - 1, 110, 26, 203); y += 35;
   for (size_t i = 0; i < j.printers.size(); i++) { SendMessageW(j.cbPrinter, CB_ADDSTRING, 0, (LPARAM)j.printers[i].c_str()); if (j.printers[i] == j.printer) SendMessageW(j.cbPrinter, CB_SETCURSEL, i, 0); }
   ctl(L"STATIC", T(L"จำนวนชุด"), 0, x, y + 4, 64, 18, -1);
   j.edCopies = ctl(L"EDIT", L"1", WS_TABSTOP | ES_NUMBER | ES_CENTER, x + 66, y, 44, 24, 102);
   j.ckCollate = ctl(L"BUTTON", T(L"เรียงชุด"), WS_TABSTOP | BS_AUTOCHECKBOX, x + 122, y + 2, 90, 22, 110);
   SendMessageW(j.ckCollate, BM_SETCHECK, BST_CHECKED, 0);
-  j.ckGray = ctl(L"BUTTON", T(L"ขาวดำ (ระดับสีเทา)"), WS_TABSTOP | BS_AUTOCHECKBOX, x + 212, y + 2, 130, 22, 111); y += 31;
+  j.ckGray = ctl(L"BUTTON", T(L"ขาวดำ (ระดับสีเทา)"), WS_TABSTOP | BS_AUTOCHECKBOX, x + 212, y + 2, 130, 22, 111); y += 35;
   ctl(L"STATIC", T(L"กระดาษ"), 0, x, y + 4, 64, 18, -1);
-  j.cbPaper = ctl(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, x + 66, y, 274, 320, 112); y += 30;
+  j.cbPaper = ctl(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, x + 66, y, 274, 320, 112); y += 34;
   PrintFillPapers(j);
   ctl(L"STATIC", T(L"สองด้าน"), 0, x, y + 4, 64, 18, -1);
   j.cbDuplex = combo(x + 66, y, 274, 113, {T(L"พิมพ์ด้านเดียว"), T(L"สองด้าน พลิกตามด้านยาว"), T(L"สองด้าน พลิกตามด้านสั้น")}); y += 38;
@@ -4075,15 +4098,15 @@ static bool PrintDialog(PrintJob& j) {
   j.ckReverse = ctl(L"BUTTON", T(L"กลับลำดับหน้า"), WS_TABSTOP | BS_AUTOCHECKBOX, x + 208, y + 2, 132, 22, 115); y += 38;
   // --- ขนาดและการจัดหน้า ---
   ctl(L"STATIC", T(L"ขนาดและการจัดหน้า"), 0, x, y, W, 18, -1, uiBold); y += 22;
-  j.cbMode = combo(x, y, W, 116, {T(L"หนึ่งหน้าต่อแผ่น"), T(L"หลายหน้าต่อแผ่น"), T(L"เล่มพับกลาง (Booklet)")}); y += 30;
+  j.cbMode = combo(x, y, W, 116, {T(L"หนึ่งหน้าต่อแผ่น"), T(L"หลายหน้าต่อแผ่น"), T(L"เล่มพับกลาง (Booklet)")}); y += 34;
   j.cbScale = combo(x, y, 236, 108, {T(L"พอดีกับกระดาษ"), T(L"ขนาดจริง"), T(L"ย่อเฉพาะหน้าที่ใหญ่เกินกระดาษ"), T(L"กำหนดเปอร์เซ็นต์เอง")});
   j.edPct = ctl(L"EDIT", L"100", WS_TABSTOP | ES_NUMBER | ES_CENTER, x + 244, y, 60, 24, 117);
-  ctl(L"STATIC", L"%", 0, x + 310, y + 4, 20, 18, -1); y += 30;
+  ctl(L"STATIC", L"%", 0, x + 310, y + 4, 20, 18, -1); y += 34;
   ctl(L"STATIC", T(L"หน้าต่อแผ่น"), 0, x, y + 4, 104, 18, -1);
   j.cbNup = combo(x + 108, y, 62, 118, {L"2", L"4", L"6", L"9", L"16"}, 1);
-  j.ckBorder = ctl(L"BUTTON", T(L"ตีกรอบรอบหน้า"), WS_TABSTOP | BS_AUTOCHECKBOX, x + 184, y + 2, 156, 22, 119); y += 30;
+  j.ckBorder = ctl(L"BUTTON", T(L"ตีกรอบรอบหน้า"), WS_TABSTOP | BS_AUTOCHECKBOX, x + 184, y + 2, 156, 22, 119); y += 34;
   ctl(L"STATIC", T(L"แนวกระดาษ"), 0, x, y + 4, 80, 18, -1);
-  j.cbOrient = combo(x + 84, y, 256, 109, {T(L"อัตโนมัติตามหน้าเอกสาร"), T(L"แนวตั้ง"), T(L"แนวนอน")}); y += 30;
+  j.cbOrient = combo(x + 84, y, 256, 109, {T(L"อัตโนมัติตามหน้าเอกสาร"), T(L"แนวตั้ง"), T(L"แนวนอน")}); y += 34;
   ctl(L"STATIC", T(L"เนื้อหา"), 0, x, y + 4, 80, 18, -1);
   j.cbContent = combo(x + 84, y, 256, 120, {T(L"เอกสารและ comment"), T(L"เอกสารอย่างเดียว")}); y += 36;
   j.lblInfo = ctl(L"STATIC", L"", 0, x, y, W, 18, -1);
@@ -4113,7 +4136,6 @@ static bool PrintDialog(PrintJob& j) {
   SetForegroundWindow(A.hwnd);
   DestroyWindow(j.wnd);
   if (j.bmp) { DeleteObject(j.bmp); j.bmp = nullptr; }
-  DeleteObject(uiFont); DeleteObject(uiBold);
   return j.ok;
 }
 static void Print() {

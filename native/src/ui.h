@@ -325,6 +325,66 @@ inline HBRUSH ModalBrush(bool field) {
   if (!b[field] || c[field] != want) { if (b[field]) DeleteObject(b[field]); b[field] = CreateSolidBrush(want); c[field] = want; }
   return b[field];
 }
+/** วาดปุ่มกดของกล่องโต้ตอบ (ปุ่มแบบ BS_OWNERDRAW): มุมมน สีตามธีม ปุ่มหลัก (มี prop WPdfPrimary) เป็นสีเน้น */
+inline void DrawModalButton(DRAWITEMSTRUCT* di) {
+  bool primary = GetPropW(di->hwndItem, L"WPdfPrimary") != nullptr, down = (di->itemState & ODS_SELECTED) != 0;
+  bool off = (di->itemState & ODS_DISABLED) != 0, focus = (di->itemState & ODS_FOCUS) != 0;
+  RECT r = di->rcItem;
+  FillRect(di->hDC, &r, ModalBrush(false));
+  InflateRect(&r, -1, -1);
+  Color bd = C(focus ? ACCENT : LINE);
+  if (primary && !off) FillRound(di->hDC, r, S(6), C(down ? ACCENT_HOT : ACCENT));
+  else FillRound(di->hDC, r, S(6), C(down ? PRESS : ModalBg()), &bd);
+  wchar_t t[160] = L""; GetWindowTextW(di->hwndItem, t, 160);
+  Text(di->hDC, t, r, off ? DISABLED : primary ? ON_ACCENT : TEXT, DT_CENTER, g_fontBold);
+}
+/** วาดช่องติ๊กหรือปุ่มตัวเลือก (ใช้กับ NM_CUSTOMDRAW ของปุ่ม): สถานะยังเป็นของตัวควบคุมเอง จึงใช้ BM_GETCHECK ได้ตามปกติ */
+inline void DrawModalCheck(HWND h, HDC dc, RECT r) {
+  bool radio = (GetWindowLongW(h, GWL_STYLE) & 0xF) == BS_AUTORADIOBUTTON || (GetWindowLongW(h, GWL_STYLE) & 0xF) == BS_RADIOBUTTON;
+  bool on = SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED, off = !IsWindowEnabled(h), focus = GetFocus() == h;
+  FillRect(dc, &r, ModalBrush(false));
+  int sz = S(16), bx = r.left + 1, by = (r.top + r.bottom - sz) / 2;
+  RECT b{bx, by, bx + sz, by + sz};
+  COLORREF edge = off ? DISABLED : focus ? ACCENT : g_dark ? RGB(120, 124, 134) : RGB(140, 146, 158);
+  COLORREF fill = on && !off ? ACCENT : ModalField();
+  Color ec = C(on && !off ? ACCENT : edge);
+  FillRound(dc, b, radio ? sz / 2 : S(4), C(fill), &ec);
+  if (on && radio) { RECT d{bx + sz / 2 - S(3), by + sz / 2 - S(3), bx + sz / 2 + S(3), by + sz / 2 + S(3)}; FillRound(dc, d, S(3), C(off ? DISABLED : ON_ACCENT)); }
+  else if (on) DrawIcon(dc, "check", bx + S(2), by + S(2), sz - S(4), C(off ? DISABLED : ON_ACCENT), 2.6f);
+  wchar_t t[200] = L""; GetWindowTextW(h, t, 200);
+  RECT tr{bx + sz + S(7), r.top, r.right, r.bottom};
+  Text(dc, t, tr, off ? DISABLED : TEXT, DT_LEFT, (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
+}
+/** รายการเลือก (COMBOBOX แบบ dropdown list) ที่วาดช่องปิดเองตามธีม: กรอบมุมมน ข้อความที่เลือก และลูกศร */
+inline LRESULT CALLBACK ThemedComboProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  WNDPROC old = (WNDPROC)GetPropW(h, L"WPdfOldProc");
+  if (m == WM_ERASEBKGND) return 1;
+  if (m == WM_PAINT) {
+    PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
+    RECT r; GetClientRect(h, &r);
+    FillRect(dc, &r, ModalBrush(false));
+    bool off = !IsWindowEnabled(h), focus = GetFocus() == h;
+    Color bd = C(focus ? ACCENT : LINE);
+    RECT b = r; InflateRect(&b, -1, -1);
+    FillRound(dc, b, S(5), C(off ? ModalBg() : ModalField()), &bd);
+    int sel = (int)SendMessageW(h, CB_GETCURSEL, 0, 0);
+    if (sel >= 0 && SendMessageW(h, CB_GETLBTEXTLEN, sel, 0) < 500) {
+      wchar_t t[512] = L""; SendMessageW(h, CB_GETLBTEXT, sel, (LPARAM)t);
+      RECT tr{r.left + S(8), r.top, r.right - S(24), r.bottom};
+      Text(dc, t, tr, off ? DISABLED : TEXT, DT_LEFT, (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
+    }
+    DrawIcon(dc, "down", r.right - S(20), (r.top + r.bottom - S(12)) / 2, S(12), C(off ? DISABLED : MUTED), 2.0f);
+    EndPaint(h, &ps);
+    return 0;
+  }
+  if (m == WM_NCDESTROY) { RemovePropW(h, L"WPdfOldProc"); SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)old); }
+  return old ? CallWindowProcW(old, h, m, w, l) : DefWindowProcW(h, m, w, l);
+}
+inline void ThemeCombo(HWND h) {
+  if (GetPropW(h, L"WPdfOldProc")) return;
+  SetPropW(h, L"WPdfOldProc", (HANDLE)GetWindowLongPtrW(h, GWLP_WNDPROC));
+  SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)ThemedComboProc);
+}
 struct ModalState {
   bool done = false;
   int result = 0;
@@ -356,16 +416,7 @@ inline LRESULT CALLBACK ModalProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DRAWITEM: {  // ปุ่มของกล่องโต้ตอบ: วาดเองให้เข้ากับธีม ปุ่มหลักเป็นสีเน้น
       DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)l;
       if (di->CtlType != ODT_BUTTON) break;
-      bool primary = GetPropW(di->hwndItem, L"WPdfPrimary") != nullptr, down = (di->itemState & ODS_SELECTED) != 0;
-      bool off = (di->itemState & ODS_DISABLED) != 0, focus = (di->itemState & ODS_FOCUS) != 0;
-      RECT r = di->rcItem;
-      FillRect(di->hDC, &r, ModalBrush(false));
-      InflateRect(&r, -1, -1);
-      Color bd = C(focus ? ACCENT : LINE);
-      if (primary && !off) FillRound(di->hDC, r, S(6), C(down ? ACCENT_HOT : ACCENT));
-      else FillRound(di->hDC, r, S(6), C(down ? PRESS : ModalBg()), &bd);
-      wchar_t t[160] = L""; GetWindowTextW(di->hwndItem, t, 160);
-      Text(di->hDC, t, r, off ? DISABLED : primary ? ON_ACCENT : TEXT, DT_CENTER, g_fontBold);
+      DrawModalButton(di);
       return TRUE;
     }
     case WM_LBUTTONDOWN:
