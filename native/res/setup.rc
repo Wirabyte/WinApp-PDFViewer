@@ -1,0 +1,10 @@
+// ทรัพยากรของตัวติดตั้ง: ไอคอน, manifest และไฟล์โปรแกรมที่ฝังไว้ (พาธอ้างจากโฟลเดอร์ native ผ่าน -I ของ windres)
+1 ICON "res/app.ico"
+1 24 "res/app.manifest"
+101 RCDATA "dist/x64/W-PDFViewer.exe"
+102 RCDATA "dist/x64/pdfium.dll"
+103 RCDATA "dist/x86/W-PDFViewer.exe"
+104 RCDATA "dist/x86/pdfium.dll"
+105 RCDATA "dist/x64/WPDFOffice64.dll"
+106 RCDATA "dist/x64/WPDFOffice32.dll"
+107 RCDATA "dist/setup/Uninstall.exe"

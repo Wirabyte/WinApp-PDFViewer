@@ -1,0 +1,5 @@
+// ทรัพยากรของตัวโปรแกรมหลัก: ไอคอนและ manifest (จาก app.rc) กับฟอนต์ UI ที่ฝังไว้ (ลิขสิทธิ์ OFL ดู res/fonts)
+#include "app.rc"
+201 RCDATA "fonts/Sarabun-Regular.ttf"
+202 RCDATA "fonts/Prompt-Medium.ttf"
+203 RCDATA "fonts/Prompt-SemiBold.ttf"

@@ -1,0 +1,12 @@
+# Build output (run native\build.ps1 or native\build-setup.ps1 to recreate)
+native/dist/
+
+# Portable compiler toolchain (about 660 MB): download separately, see README
+native/tools/
+
+# Local editor and assistant state
+.vs/
+.vscode/
+.claude/
+*.user
+Thumbs.db
