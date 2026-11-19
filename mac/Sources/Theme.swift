@@ -10,12 +10,13 @@ struct Theme {
     var accent: NSColor { dark ? rgb(140, 150, 255) : rgb(79, 70, 229) }
     var accentHot: NSColor { dark ? rgb(165, 173, 255) : rgb(67, 56, 202) }
     var accentSoft: NSColor { dark ? rgb(50, 53, 88) : rgb(238, 242, 255) }
+    var accentLine: NSColor { dark ? rgb(72, 78, 130) : rgb(199, 210, 254) }
     var onAccent: NSColor { dark ? rgb(18, 20, 38) : .white }
     var bg: NSColor { dark ? rgb(28, 29, 32) : rgb(233, 235, 239) }
     var panel: NSColor { dark ? rgb(38, 40, 44) : rgb(247, 248, 250) }
     var bar: NSColor { dark ? rgb(43, 45, 49) : .white }
     var tabBar: NSColor { dark ? rgb(24, 25, 28) : rgb(226, 229, 235) }
-    var tabBarTint: NSColor { dark ? rgb(40, 32, 66) : rgb(224, 222, 246) }   // right end of the tab row gradient
+    var tabBarTint: NSColor { dark ? rgb(46, 42, 78) : rgb(206, 212, 246) }   // right end of the tab row gradient
     var surface: NSColor { dark ? rgb(30, 31, 34) : .white }
     var line: NSColor { dark ? rgb(64, 67, 74) : rgb(218, 221, 228) }
     var text: NSColor { dark ? rgb(230, 232, 236) : rgb(31, 36, 48) }
@@ -31,8 +32,8 @@ struct Theme {
 
 /// Tool colours of the left pane, the same set as on Windows.
 enum Tint {
-    static let red = rgb(220, 38, 38), green = rgb(22, 163, 74), blue = rgb(37, 99, 235), violet = rgb(139, 92, 246)
-    static let teal = rgb(8, 145, 178), pink = rgb(219, 39, 119), amber = rgb(217, 150, 10), orange = rgb(234, 88, 12)
+    static let red = rgb(220, 68, 55), green = rgb(5, 150, 105), blue = rgb(59, 130, 246), violet = rgb(139, 92, 246)
+    static let teal = rgb(8, 145, 178), pink = rgb(219, 39, 119), amber = rgb(217, 150, 10), orange = rgb(234, 120, 20)
 }
 
 enum Fonts {
@@ -43,9 +44,10 @@ enum Fonts {
             CTFontManagerRegisterFontsForURL(dir.appendingPathComponent(name + ".ttf") as CFURL, .process, nil)
         }
     }
-    static func body(_ size: CGFloat = 13) -> NSFont { NSFont(name: "Sarabun-Regular", size: size + 1) ?? .systemFont(ofSize: size) }
-    static func medium(_ size: CGFloat = 13) -> NSFont { NSFont(name: "Prompt-Medium", size: size) ?? .systemFont(ofSize: size, weight: .medium) }
-    static func bold(_ size: CGFloat = 13) -> NSFont { NSFont(name: "Prompt-SemiBold", size: size) ?? .systemFont(ofSize: size, weight: .semibold) }
+    // Callers pass the nominal size; the real size is a little smaller because both faces look large next to the system font.
+    static func body(_ size: CGFloat = 13) -> NSFont { NSFont(name: "Sarabun-Regular", size: size - 1) ?? .systemFont(ofSize: size - 2) }
+    static func medium(_ size: CGFloat = 13) -> NSFont { NSFont(name: "Prompt-Medium", size: size - 2) ?? .systemFont(ofSize: size - 2, weight: .medium) }
+    static func bold(_ size: CGFloat = 13) -> NSFont { NSFont(name: "Prompt-SemiBold", size: size - 2.5) ?? .systemFont(ofSize: size - 2.5, weight: .semibold) }
 }
 
 /// Draws one line of text inside a rectangle, vertically centred, cut with an ellipsis when too long.

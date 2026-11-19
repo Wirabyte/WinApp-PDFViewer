@@ -8,7 +8,7 @@
 
 โปรแกรมอ่านและแก้ไข PDF สำหรับ Windows เขียนด้วย C++ ล้วน เปิดไฟล์ไว ใช้ได้ตั้งแต่ Windows 7
 
-![Version](https://img.shields.io/badge/version-1.5-c0392b)
+![Version](https://img.shields.io/badge/version-1.6-c0392b)
 ![Platform](https://img.shields.io/badge/Windows-7%20and%20later-0078d4)
 ![Architecture](https://img.shields.io/badge/arch-x64%20%7C%20x86-555)
 ![Language](https://img.shields.io/badge/C%2B%2B-17-00599c)
@@ -146,11 +146,12 @@ panes, the floating tool strip, the right rail and the zoom slider, in the same 
 | Area | On macOS |
 |---|---|
 | Read | Tabs, zoom, single / two-page / book layout, full screen, dark and light theme, search with match counter, links, bookmarks (also built from the contents page), hand tool |
-| Edit | Change existing text a paragraph at a time, add text with font, size, style, alignment and colour, lift any area of a page as a movable picture, insert images, draw, stamps, signature (drawn or from a picture), select, move, resize and delete objects, undo |
+| Edit | The same Edit mode as on Windows: opening the Edit tab frames every line of text and every picture; click to select, drag to move, drag the lower right handle to resize, Delete to remove, double-click text to retype the paragraph in place; text is typed on the page itself with colour, font, bold, italic, alignment and size on the option bar; images, stamps, signature, drawing, undo |
 | Comment | Highlight, underline, strikethrough, sticky notes, list of all comments in the document |
 | Pages | Organize Pages grid, rotate, move, delete, extract, insert, crop, split, combine |
 | Decorate | Header and footer, page numbers, watermark (written as real, searchable text) |
-| Convert | PDF from images, Word, RTF, OpenDocument, HTML; PowerPoint and Excel through Keynote and Numbers; export to JPG, Word (text only) and plain text |
+| Convert | PDF from images, Word, Excel, PowerPoint (made by Microsoft Office when it is installed, otherwise by Keynote, Numbers and the system text engine), RTF, OpenDocument, HTML; export to JPG, Word and plain text |
+| Office | "W-PDF" tab in Word, Excel and PowerPoint with Create PDF, Save as PDF only, Create and Attach to Email, Open W-PDFViewer |
 | Protect | Password (open, set, remove), permanent redaction, digital signatures verified and shown |
 | Other | Reduce file size, compare two files, create links, add / rename / delete bookmarks, properties, preferences, print |
 
@@ -160,8 +161,12 @@ How it differs from the Windows app:
 
 - Edited text is covered and rewritten on top, as on Windows. On save the new text, pictures, stamps and signatures are written into the page content, so the new text is searchable. The covered original stays in the file underneath.
 - Redaction turns each affected page into a picture, so nothing under the black boxes remains. The text outside the boxes is put back as invisible text and can still be searched and copied.
-- Instead of the Office add-in, *Save as W-PDF in Print Dialogs* (app menu or Preferences) adds an entry to the PDF menu of every app's print dialog, Word, Excel and PowerPoint included.
-- Dialogs are standard macOS dialogs and printing uses the system print panel (its Layout section has pages per sheet and two-sided printing).
+- The "W-PDF" tab of Office is added from the app menu (*W-PDF Tab in Word, Excel and PowerPoint*). Office for Mac has no COM add-ins, so the tab is a template in Office's Startup folder whose buttons call a few lines of VBA, which hand over to an AppleScript file of this app. macOS asks once to choose Office's Startup folder, because other apps may not write there on their own. The templates in `mac/Office` are built by `mac/tools/make_addins.py`, which writes the VBA project file itself (`make_vba.py`).
+- *Save as W-PDF in Print Dialogs* (app menu or Preferences) adds an entry to the PDF menu of every app's print dialog.
+- Word, Excel and PowerPoint files are converted by Office itself when it is installed. Word and PowerPoint need no question; Excel asks once for access to the app's work folder (*Grant File Access*) and remembers it.
+- Dialogs and the print dialog (pages per sheet, booklet, odd or even pages, greyscale, two-sided, live preview) are drawn by the app in its own theme; the controls inside them are macOS controls. The print dialog can hand over to the macOS one.
+- Export to Word writes the text with its fonts, sizes, styles and colours, followed by the pictures of each page. The page layout itself is not reproduced.
+- Without Office, PowerPoint and Excel files are converted by Keynote and Numbers, which macOS asks permission for on first use.
 
 <details>
 <summary><b>Why the Mac app has its own PDF structure engine</b></summary>
@@ -174,16 +179,19 @@ Quartz filters make files larger instead of smaller.
 
 So every page operation goes through `mac/Sources/RawPDF.swift`, which builds a new file out of pages of existing
 files and copies their objects byte for byte. Header, footer, watermark, edited text and placed pictures are added as
-a form XObject painted after the page's own content. It reads files protected with RC4 or AES 128 bit (the kind the
-Windows app and PDFKit write). `Compress.swift` re-compresses pictures for *Reduce File Size* and drops the dead copy
+a form XObject painted after the page's own content. It reads files protected with RC4, AES 128 bit or AES 256 bit.
+Text that has to be invisible but searchable (over a redacted page) is written by hand with its own character table,
+because Thai text drawn through CoreGraphics cannot be read back. `Compress.swift` re-compresses pictures for *Reduce File Size* and drops the dead copy
 after every save.
 </details>
 
-The app is signed ad hoc, so it runs on the Mac that built it. Sharing it with other Macs needs a
-Developer ID signature and notarization.
+The app is signed ad hoc: there is no Apple Developer ID behind it yet. Releases carry `W-PDFViewer-macOS.dmg`; on
+another Mac the first start needs right-click, Open (or System Settings, Privacy & Security, Open Anyway).
 
 Test switches for automated checks: `--shot out.png`, `--password pw` and `--do "step,step"`
-(steps are listed in `runTestStep` in `mac/Sources/Tools.swift`).
+(steps are listed in `runTestStep` in `mac/Sources/Tools.swift`). `call:name` runs any menu action, dialogs are
+photographed and confirmed by themselves, `mouse:` drives the page tools and `post:` sends real mouse events through
+the application's event queue. Every pull request also builds the Mac app on a macOS runner.
 
 ## Project layout
 
@@ -259,10 +267,10 @@ See the argument parsing in `wWinMain` for the full list.
 <details>
 <summary><b>Releasing a new version</b></summary>
 
-Bump `APP_VERSION` in `main.cpp` and `VERSION` in `setup.cpp` together and merge to `main`.
-Then open **Actions > Build > Run workflow** on `main` and enter the same version (for example `1.5`).
-The workflow checks the version, builds `W-PDFViewer-Setup.exe` plus portable `W-PDFViewer-x64.zip` and `W-PDFViewer-x86.zip`,
-and publishes them as release `v1.5` with generated notes. Every pull request and push to `main` runs the same build
+Bump the version in four places together: `APP_VERSION` in `main.cpp`, `VERSION` in `setup.cpp` and both version strings in `mac/Info.plist`.
+Then push a tag (`git tag v1.6`, `git push origin v1.6`) or open **Actions > Build > Run workflow** and enter the same version.
+The workflow checks the version, builds `W-PDFViewer-Setup.exe`, the portable `W-PDFViewer-x64.zip` and `W-PDFViewer-x86.zip` and the
+Mac disk image `W-PDFViewer-macOS.dmg`, and publishes them as release `v1.6` with a download table and generated notes. Every pull request and push to `main` runs the same build
 without releasing; its files are under the run's **Artifacts**.
 The icon is drawn by `build.ps1` when `res\app.ico` is missing; delete the file to regenerate it.
 </details>

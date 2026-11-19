@@ -141,10 +141,8 @@ extension ViewerWindowController {
         return (page, NSRect(x: x, y: area.maxY - size.height - 48, width: size.width, height: size.height))
     }
 
-    @objc func addNote(_ sender: Any?) {
-        guard let text = promptText(L("Add Note", "เพิ่มโน้ต"), L("The note is saved as a PDF comment with your name and the date.", "โน้ตจะถูกบันทึกเป็น comment ของ PDF พร้อมชื่อและวันที่ของคุณ")), !text.isEmpty else { return }
-        addNote(text: text)
-    }
+    /// The menu commands arm the tool: the note or text is then typed on the page where it is clicked, as on Windows.
+    @objc func addNote(_ sender: Any?) { if armedTool != 4 { useTool(4) } }
     func addNote(text: String, at place: (PDFPage, NSPoint)? = nil) {
         guard let (page, rect) = place.map({ ($0.0, NSRect(x: $0.1.x - 11, y: $0.1.y - 11, width: 22, height: 22)) }) ?? anchor(size: NSSize(width: 22, height: 22), atRight: true) else { return }
         let a = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
@@ -153,10 +151,7 @@ extension ViewerWindowController {
         add(a, to: page, name: L("Add Note", "เพิ่มโน้ต"))
     }
 
-    @objc func addTextBox(_ sender: Any?) {
-        guard let text = promptText(L("Add Text", "เพิ่มข้อความ"), L("The text is placed on the page you are viewing. Drag it to move.", "ข้อความจะถูกวางบนหน้าที่กำลังดูอยู่ ลากเพื่อย้ายตำแหน่ง")), !text.isEmpty else { return }
-        addTextBox(text: text)
-    }
+    @objc func addTextBox(_ sender: Any?) { if armedTool != 5 { useTool(5) } }
     func addTextBox(text: String, at place: (PDFPage, NSPoint)? = nil) {
         let font = NSFont.systemFont(ofSize: 14)
         let w = min(360, max(80, (text as NSString).size(withAttributes: [.font: font]).width + 16))
@@ -400,6 +395,58 @@ extension ViewerWindowController {
             if let d = doc, let p = d.page(at: 0) { d.removePage(at: 0); d.insert(p, at: d.pageCount) }
             pagesWereDragged()
         case "annots": try? "ANNOTS \((0..<(doc?.pageCount ?? 0)).map { (doc?.page(at: $0)?.annotations ?? []).map { $0.type ?? "?" }.joined(separator: "+") })".write(toFile: arg, atomically: true, encoding: .utf8)
+        case "image": if let img = NSImage(contentsOfFile: arg) { armImage(img, width: 220, name: "Insert Image") }   // what Insert Image does after the file is chosen
+        case "img2pdf": Self.openImages(arg.split(separator: "|").map { URL(fileURLWithPath: String($0)) })
+        case "post":   // post:x1;y1;x2;y2 sends real mouse events through the application's event queue (fractions of the window, from the top left)
+            let v = arg.split(separator: ";").compactMap { Double($0) }.map { CGFloat($0) }
+            if v.count == 4 { postMouse(v[0], v[1], v[2], v[3]) } else if v.count == 2 { postMouse(v[0], v[1], v[0], v[1]) }
+        case "printpdf":   // printpdf:nup4+booklet+gray+odd+border|out.pdf writes the composed sheets to a file
+            let a = arg.split(separator: "|", maxSplits: 1).map(String.init)
+            if a.count == 2, let d = doc {
+                var o = PrintOptions()
+                for tok in a[0].split(separator: "+") {
+                    if tok.hasPrefix("nup") { o.perSheet = Int(tok.dropFirst(3)) ?? 1 }
+                    if tok == "booklet" { o.booklet = true }; if tok == "gray" { o.gray = true }; if tok == "odd" { o.subset = 1 }; if tok == "border" { o.border = true }
+                }
+                try? PrintJob.compose(d, current: pageIndex, o, paper: NSSize(width: 595, height: 842))?.write(to: URL(fileURLWithPath: a[1]))
+            }
+        case "appconv":   // appconv:file converts through Keynote, Numbers or Pages and logs the outcome
+            Self.watchWindows(to: "/tmp/wpdf/win.log")
+            let made = Self.convertOffice(URL(fileURLWithPath: arg))
+            try? "APPCONV pages=\(made?.pageCount ?? -1) producer=\(made?.documentAttributes?[PDFDocumentAttribute.producerAttribute] ?? "") creator=\(made?.documentAttributes?[PDFDocumentAttribute.creatorAttribute] ?? "") err=\(Self.lastConvertError) text=\((made?.page(at: 0)?.string ?? "").prefix(40))".write(toFile: "/tmp/wpdf/appconv.log", atomically: true, encoding: .utf8)
+            if let made { Self.openNew(made, name: "converted") }
+        case "osa":   // osa:file runs an AppleScript file from inside the app (so the app's own permissions apply) and logs the outcome
+            Self.watchWindows(to: "/tmp/wpdf/win.log")
+            let e = Self.runScript((try? String(contentsOfFile: arg, encoding: .utf8)) ?? "")
+            try? "OSA \(e ?? "ok")".write(toFile: "/tmp/wpdf/osa.log", atomically: true, encoding: .utf8)
+        case "officetab":   // officetab:on or officetab:off installs or removes the Office ribbon tab and logs the outcome
+            let r = Self.setOfficeTab(installed: arg != "off")
+            try? "OFFICETAB done=\(r.done) failed=\(r.failed) installed=\(Self.officeTabInstalled) problem=\(Self.officeProblem)".write(toFile: "/tmp/wpdf/officetab.log", atomically: true, encoding: .utf8)
+        case "dbl":   // dbl:x;y double-clicks on the page (fractions of the page area)
+            let v = arg.split(separator: ";").compactMap { Double($0) }.map { CGFloat($0) }
+            if v.count == 2 { simulateDrag(v[0], v[1], v[0], v[1]); simulateDrag(v[0], v[1], v[0], v[1], clicks: 2) }
+        case "type":   // type:text replaces what is in the open typing box
+            if let t = typing { t.view.string = arg.replacingOccurrences(of: "\\n", with: "\n"); placeTyping() }
+        case "commit": endTyping(commit: true)
+        case "cancel": endTyping(commit: false)
+        case "del": deleteSelected()
+        case "style":   // style:bold, italic, center, right, justify, bigger, smaller, colorN
+            switch arg {
+            case "bold": changeStyle { $0.bold.toggle() }
+            case "italic": changeStyle { $0.italic.toggle() }
+            case "center": changeStyle { $0.align = 1 }
+            case "right": changeStyle { $0.align = 2 }
+            case "justify": changeStyle { $0.align = 3 }
+            case "bigger": stepSize(1)
+            case "smaller": stepSize(-1)
+            default: if arg.hasPrefix("color"), let i = Int(arg.dropFirst(5)), i < Self.palette.count { setOptionColor(Self.palette[i]) }
+            }
+        case "editlog":   // editlog:path writes what the edit state is, for checks without a screen
+            let sel = ts.selected.map { "\($0.type ?? "?") \(NSStringFromRect($0.bounds))" } ?? "none"
+            let box = ts.box.map { NSStringFromRect($0) } ?? "none"
+            let lines = pdfView.currentPage.map { "\(objectBoxes($0).count) images=\(Self.imageBoxes($0).count)" } ?? "-1"
+            let withPictures = (0..<min(doc?.pageCount ?? 0, 130)).filter { i in doc?.page(at: i).map { !Self.imageBoxes($0).isEmpty } ?? false }.prefix(6).map { $0 + 1 }
+            try? "EDIT picturePages=\(withPictures) tool=\(armedTool) pane=\(showPane ? paneTab : -1) bar=\(showOptionBar) typing=\(typing != nil) typed=\(typing?.view.string ?? "") selected=\(sel) box=\(box) lines=\(lines) undo=\(undo?.canUndo ?? false)".write(toFile: arg, atomically: true, encoding: .utf8)
         case "grid": toggleGrid(nil)
         case "gridrotate": gridRotate(90)
         case "compress":
@@ -414,7 +461,7 @@ extension ViewerWindowController {
                 if let para = paragraph(on: p, at: NSPoint(x: b.midX, y: b.midY)) { var st = TextStyle(); st.text = a[1]; st.size = max(6, para.first.bounds(for: p).height * 0.74); replaceLine(on: p, bounds: para.bounds, with: st, wrap: para.lines > 1)
                     try? "PARA lines=\(para.lines) text=\(para.text)".write(toFile: "/tmp/wpdf/para.log", atomically: true, encoding: .utf8) } }
         case "stamp":   // stamp:index puts a ready-made stamp in the middle of the current page
-            if let p = pdfView.currentPage { let b = p.bounds(for: .cropBox); armImage(stampImage(Int(arg) ?? 0, signed: true), width: 170, name: "Stamp"); placeImage(on: p, at: NSPoint(x: b.midX, y: b.midY)); disarm() }
+            if let p = pdfView.currentPage { let b = p.bounds(for: .cropBox); ts.image = stampImage(Int(arg) ?? 0, signed: true); ts.imageWidth = 170; ts.imageName = "Stamp"; placeImage(on: p, at: NSPoint(x: b.midX, y: b.midY)); disarm() }
         case "ink":
             if let p = pdfView.currentPage { let b = p.bounds(for: .cropBox); let a = PDFAnnotation(bounds: NSRect(x: b.midX - 80, y: b.midY - 140, width: 160, height: 40), forType: .ink, withProperties: nil)
                 let path = NSBezierPath(); path.move(to: NSPoint(x: 4, y: 4)); path.curve(to: NSPoint(x: 156, y: 30), controlPoint1: NSPoint(x: 50, y: 60), controlPoint2: NSPoint(x: 100, y: -20)); a.add(path)

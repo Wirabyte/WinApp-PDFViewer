@@ -157,16 +157,11 @@ extension ViewerWindowController {
         let parts = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
         return (try? parts.joined(separator: "\n\n").write(to: url, atomically: true, encoding: .utf8)) != nil
     }
+    /// Word file with the text of every page (fonts, sizes, bold, italic, colours) and the pictures of the page after it.
     @discardableResult func exportWord(to url: URL) -> Bool {
         guard let doc else { return false }
-        let out = NSMutableAttributedString()
-        for i in 0..<doc.pageCount {
-            guard let page = doc.page(at: i) else { continue }
-            if i > 0 { out.append(NSAttributedString(string: "\u{000C}")) }   // page break
-            out.append(page.attributedString ?? NSAttributedString(string: page.string ?? ""))
-        }
-        guard let data = try? out.data(from: NSRange(location: 0, length: out.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML]) else { return false }
-        return (try? data.write(to: url)) != nil
+        let raw = cleanData().flatMap { RawDoc($0, password: tab?.doc.savePassword) }
+        return (try? Docx.make(doc, raw: raw).write(to: url)) != nil
     }
     @discardableResult func exportJPG(into dir: URL) -> Int {
         guard let doc else { return 0 }
@@ -215,7 +210,9 @@ extension ViewerWindowController {
         p.allowedContentTypes = [.png, .jpeg, .tiff, .bmp, .gif, .heic]
         p.message = L("Choose the pictures, one page each", "เลือกรูปภาพ รูปละ 1 หน้า")
         guard p.runModal() == .OK else { return }
-        let urls = p.urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        Self.openImages(p.urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending })
+    }
+    static func openImages(_ urls: [URL]) {
         let d = PDFDocument()
         for u in urls { if let img = NSImage(contentsOf: u), let page = PDFPage(image: img) { d.insert(page, at: d.pageCount) } }
         if d.pageCount > 0 { Self.openNew(d, name: L("Pictures", "รูปภาพ")) }
@@ -245,8 +242,7 @@ extension ViewerWindowController {
         p.allowedContentTypes = ["docx", "doc", "rtf", "rtfd", "odt", "txt", "html", "pptx", "ppt", "key", "xlsx", "xls", "numbers"].compactMap { UTType(filenameExtension: $0) }
         p.message = L("Choose a Word, PowerPoint, Excel, RTF, OpenDocument, HTML or text file", "เลือกไฟล์ Word, PowerPoint, Excel, RTF, OpenDocument, HTML หรือไฟล์ข้อความ")
         guard p.runModal() == .OK, let url = p.url else { return }
-        let viaApp = ["pptx", "ppt", "key", "xlsx", "xls", "numbers"].contains(url.pathExtension.lowercased())
-        guard let d = viaApp ? Self.convertWithApp(url) : Self.officeToPDF(url), d.pageCount > 0 else { showInfo(L("This file could not be converted", "แปลงไฟล์นี้ไม่สำเร็จ"), url.lastPathComponent); return }
+        guard let d = Self.convertOffice(url), d.pageCount > 0 else { showInfo(L("This file could not be converted", "แปลงไฟล์นี้ไม่สำเร็จ"), url.lastPathComponent); return }
         Self.openNew(d, name: url.deletingPathExtension().lastPathComponent)
     }
 

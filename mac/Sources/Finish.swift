@@ -11,17 +11,8 @@ func afterModal(_ delay: TimeInterval, _ body: @escaping () -> Void) {
     let t = Timer(timeInterval: delay, repeats: false) { _ in body() }
     RunLoop.main.add(t, forMode: .common)
 }
-/// Runs an alert. In a test run its picture is saved and its first button pressed, so a dialog can never block a test.
-@discardableResult func runAlert(_ a: NSAlert) -> NSApplication.ModalResponse {
-    if PDFDoc.testMode {
-        afterModal(0.4) {
-            dialogShots += 1
-            snapshot(a.window, to: "/tmp/wpdf/dlg-\(dialogShots).png")
-            a.buttons.first?.performClick(nil)
-        }
-    }
-    return a.runModal()
-}
+/// Shows a dialog in the app's own look (Dialog.swift). In a test run its picture is saved and its first button pressed.
+@discardableResult func runAlert(_ a: NSAlert) -> NSApplication.ModalResponse { ThemedAlert.run(a) }
 func snapshot(_ w: NSWindow, to path: String) {
     guard let v = w.contentView?.superview ?? w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
     v.cacheDisplay(in: v.bounds, to: rep)
@@ -76,22 +67,54 @@ extension ViewerWindowController {
         }
         return out
     }
-    /// Writes the lines as invisible text at their places, so the picture of the page can still be searched and copied.
-    static func drawInvisible(_ lines: [(NSRect, String)], offset: NSPoint) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    /// A one-page PDF that holds the lines as invisible text at their places. It is written by hand, with a font whose
+    /// character table says exactly which character each code is: text drawn through CoreGraphics comes back garbled
+    /// for Thai (its fonts join letters into combined glyphs that cannot be read back).
+    static func textLayer(_ lines: [(NSRect, String)], box: NSRect, offset: NSPoint) -> Data {
+        var codes: [UInt16: Int] = [:], order: [UInt16] = []
+        var content = ""
         for (b, s) in lines {
-            let font = CTFontCreateWithName("Helvetica" as CFString, max(4, b.height * 0.8), nil)
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [.font: font]))
-            let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            guard w > 0.5 else { continue }
-            ctx.saveGState()
-            ctx.setTextDrawingMode(.invisible)
-            ctx.translateBy(x: b.minX - offset.x, y: b.minY - offset.y + b.height * 0.22)
-            ctx.scaleBy(x: b.width / w, y: 1)
-            ctx.textPosition = .zero
-            CTLineDraw(line, ctx)
-            ctx.restoreGState()
+            let units = Array(s.utf16)
+            guard !units.isEmpty, b.width > 0.5 else { continue }
+            var hex = ""
+            for u in units {
+                if codes[u] == nil { order.append(u); codes[u] = order.count }
+                hex += String(format: "%04X", codes[u]!)
+            }
+            let size = max(4, b.height * 0.8)
+            let stretch = max(1, min(2000, b.width / (CGFloat(units.count) * size) * 100))   // every glyph is 1 em wide
+            content += String(format: "BT 3 Tr /F1 %.2f Tf %.2f Tz 1 0 0 1 %.2f %.2f Tm <%@> Tj ET\n", size, stretch, b.minX - offset.x, b.minY - offset.y + b.height * 0.22, hex)
         }
+        var cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        var i = 0
+        while i < order.count {
+            let n = min(100, order.count - i)
+            cmap += "\(n) beginbfchar\n"
+            for k in i..<(i + n) { cmap += String(format: "<%04X> <%04X>\n", k + 1, order[k]) }
+            cmap += "endbfchar\n"
+            i += n
+        }
+        cmap += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+        let media = String(format: "[%.2f %.2f %.2f %.2f]", box.minX, box.minY, box.maxX, box.maxY)
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox \(media) /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 8 0 R /DW 1000 /CIDToGIDMap /Identity >>",
+            "<< /Length \(cmap.utf8.count) >>\nstream\n\(cmap)\nendstream",
+            "<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"]
+        var out = Data("%PDF-1.7\n".utf8), offsets: [Int] = []
+        for (n, o) in objects.enumerated() {
+            offsets.append(out.count)
+            out.append(Data("\(n + 1) 0 obj\n\(o)\nendobj\n".utf8))
+        }
+        let xref = out.count
+        var table = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { table += String(format: "%010d 00000 n \n", o) }
+        out.append(Data((table + "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n").utf8))
+        return out
     }
 
     // MARK: "Save as W-PDF" in every print dialog

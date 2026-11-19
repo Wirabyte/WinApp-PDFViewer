@@ -301,6 +301,7 @@ enum RawPDF {
             }
         }
 
+        let identity = keepCatalog && picks.count == sources[0].pageList.count && picks.enumerated().allSatisfy { $0.element.0 == 0 && $0.element.1 == $0.offset }
         let pagesNum = reserve()
         var jobs: [(src: Int, dict: PObj, new: Int)] = []
         for (s, p) in picks {
@@ -312,7 +313,8 @@ enum RawPDF {
         }
         for (k, job) in jobs.enumerated() {
             let s = job.src
-            var dict = job.dict.setting("Parent", nil).setting("StructParents", nil)
+            var dict = job.dict.setting("Parent", nil)
+            if !identity { dict = dict.setting("StructParents", nil) }
             var extra: [(String, PObj)] = []
             if let os = overlaySource[k], let ovPage = all[os].pageList.first?.dict {
                 // The overlay page becomes a form XObject that is painted after the page's own content.
@@ -354,7 +356,9 @@ enum RawPDF {
             let root = sources[0].resolve(sources[0].trailer["Root"] ?? .null)
             if root.isDict {
                 var r = root
-                for key in ["Pages", "StructTreeRoot", "MarkInfo", "PageLabels"] { r = r.setting(key, nil) }
+                // Tags for screen readers and custom page labels describe the pages in their old order: they are
+                // kept only when every page stays where it was.
+                for key in identity ? ["Pages"] : ["Pages", "StructTreeRoot", "MarkInfo", "PageLabels"] { r = r.setting(key, nil) }
                 catalog = conv(0, r)
             }
         }
@@ -399,6 +403,14 @@ enum RawPDF {
 struct PDFCrypt {
     let key: [UInt8]
     let aes: Bool
+    let direct: Bool          // AES 256: no key per object
+    /// AES in CBC mode without padding, with a 16 or 32 byte key.
+    static func aesCBC(_ key: [UInt8], _ iv: [UInt8], _ input: [UInt8], decrypt: Bool) -> [UInt8] {
+        guard key.count == 16 || key.count == 32, iv.count == 16, input.count % 16 == 0 else { return [] }
+        var out = [UInt8](repeating: 0, count: input.count + 16), moved = 0
+        let status = CCCrypt(CCOperation(decrypt ? kCCDecrypt : kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), 0, key, key.count, iv, input, input.count, &out, out.count, &moved)
+        return status == kCCSuccess ? Array(out.prefix(moved)) : []
+    }
     static let pad: [UInt8] = [0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
                                0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A]
     static func md5(_ b: [UInt8]) -> [UInt8] { Array(Insecure.MD5.hash(data: b)) }
@@ -460,6 +472,39 @@ struct PDFCrypt {
     }
 
     init?(dict: PObj, id: [UInt8], password: String) {
+        if let r = dict["R"]?.int, r == 5 || r == 6 {
+            // AES 256 bit (PDF 2.0): the file key is stored encrypted under a hash of the password.
+            guard dict["Filter"]?.nameValue == "Standard", let o = dict["O"].flatMap({ Self.bytes($0) }), let u = dict["U"].flatMap({ Self.bytes($0) }), o.count >= 48, u.count >= 48,
+                  let oe = dict["OE"].flatMap({ Self.bytes($0) }), let ue = dict["UE"].flatMap({ Self.bytes($0) }), oe.count >= 32, ue.count >= 32 else { return nil }
+            let pw = Array(Array(password.utf8).prefix(127)), u48 = Array(u.prefix(48))
+            func hash(_ salt: ArraySlice<UInt8>, _ extra: [UInt8]) -> [UInt8] {
+                var k = Array(SHA256.hash(data: pw + salt + extra))
+                guard r == 6 else { return k }
+                var round = 0
+                while true {
+                    let unit = pw + k + extra
+                    var k1: [UInt8] = []
+                    k1.reserveCapacity(unit.count * 64)
+                    for _ in 0..<64 { k1 += unit }
+                    let e = Self.aesCBC(Array(k.prefix(16)), Array(k[16..<32]), k1, decrypt: false)
+                    guard !e.isEmpty else { return [] }
+                    let mod = e.prefix(16).reduce(0) { ($0 + Int($1)) % 3 }
+                    k = mod == 0 ? Array(SHA256.hash(data: e)) : (mod == 1 ? Array(SHA384.hash(data: e)) : Array(SHA512.hash(data: e)))
+                    round += 1
+                    if round >= 64, Int(e.last ?? 0) <= round - 32 { break }
+                }
+                return Array(k.prefix(32))
+            }
+            let zero = [UInt8](repeating: 0, count: 16)
+            var fileKey: [UInt8] = []
+            if hash(u[32..<40], []) == Array(u.prefix(32)) { fileKey = Self.aesCBC(hash(u[40..<48], []), zero, Array(ue.prefix(32)), decrypt: true) }
+            else if hash(o[32..<40], u48) == Array(o.prefix(32)) { fileKey = Self.aesCBC(hash(o[40..<48], u48), zero, Array(oe.prefix(32)), decrypt: true) }
+            guard fileKey.count == 32 else { return nil }
+            key = fileKey
+            aes = true
+            direct = true
+            return
+        }
         guard dict["Filter"]?.nameValue == "Standard", let r = dict["R"]?.int, r >= 2, r <= 4,
               let o = dict["O"].flatMap({ Self.bytes($0) }), let u = dict["U"].flatMap({ Self.bytes($0) }), o.count >= 32, u.count >= 16,
               let p = dict["P"]?.int else { return nil }
@@ -502,12 +547,13 @@ struct PDFCrypt {
         }
         key = k
         aes = useAES
+        direct = false
     }
 
     func decrypt(_ bytes: [UInt8], _ num: Int, _ gen: Int) -> [UInt8] {
         var m = key + [UInt8(num & 255), UInt8(num >> 8 & 255), UInt8(num >> 16 & 255), UInt8(gen & 255), UInt8(gen >> 8 & 255)]
         if aes { m += [0x73, 0x41, 0x6c, 0x54] }
-        let k = Array(Self.md5(m).prefix(min(key.count + 5, 16)))
+        let k = direct ? key : Array(Self.md5(m).prefix(min(key.count + 5, 16)))   // AES 256 uses the file key for every object
         guard aes else { return Self.rc4(k, bytes) }
         guard bytes.count >= 32, bytes.count % 16 == 0 else { return [] }
         let iv = Array(bytes.prefix(16)), body = Array(bytes.dropFirst(16))

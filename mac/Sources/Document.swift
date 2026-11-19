@@ -73,6 +73,10 @@ import PDFKit
         ViewerWindowController.shared.refreshChrome()   // the tab shows a star while there are unsaved changes
     }
 
+    /// Print opens the app's own print dialog; from there the user can still ask for the macOS one.
+    override func printDocument(_ sender: Any?) { ViewerWindowController.shared.showPrintDialog(sender) }
+    func systemPrint() { super.printDocument(nil) }
+
     override func printOperation(withSettings printSettings: [NSPrintInfo.AttributeKey: Any]) throws -> NSPrintOperation {
         let info = printInfo.copy() as! NSPrintInfo
         for (k, v) in printSettings { info.dictionary()[k] = v }

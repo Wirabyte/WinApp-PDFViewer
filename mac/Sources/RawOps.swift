@@ -111,7 +111,7 @@ extension ViewerWindowController {
     }
 
     /// Puts new pages (made here, for example pictures of redacted pages) in place of pages of the open document.
-    func replacePages(_ list: [(Int, PDFPage)], name: String) -> Bool {
+    func replacePages(_ list: [(Int, PDFPage)], layers: [Int: Data] = [:], name: String) -> Bool {
         guard let doc, !list.isEmpty else { return false }
         let holder = PDFDocument()
         for (k, item) in list.enumerated() { holder.insert(item.1, at: k) }
@@ -120,7 +120,7 @@ extension ViewerWindowController {
         guard let extra else { return false }
         var picks = (0..<doc.pageCount).map { (0, $0) }
         for (k, item) in list.enumerated() where item.0 >= 0 && item.0 < picks.count { picks[item.0] = (1, k) }
-        return rebuild(picks: picks, extra: [extra], name: name, goTo: pageIndex)
+        return rebuild(picks: picks, extra: [extra], overlays: layers, name: name, goTo: pageIndex)
     }
 
     // MARK: drawing on top of pages
@@ -176,7 +176,7 @@ extension ViewerWindowController {
         } else if isOwnText(a) {
             drawTextBox(a)
         } else {
-            NSColor.white.setFill(); a.bounds.fill()
+            (a.interiorColor ?? .white).setFill(); a.bounds.fill()   // a cover, in the colour of the paper around it
         }
     }
     /// The file to save: text added or changed with the edit tools is written into the page content, so it can be

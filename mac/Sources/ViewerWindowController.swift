@@ -22,7 +22,7 @@ final class Tab {
     }
 }
 
-enum BtnStyle { case plain, docTab, modeTab, row, header, icon, primary, link }
+enum BtnStyle { case plain, docTab, modeTab, row, header, icon, primary, link, swatch, label }
 
 struct Btn {
     var rect: NSRect
@@ -101,7 +101,7 @@ class BtnView: NSView {
             drawText(b.text, in: r, font: Fonts.medium(13), color: b.active ? t.text : (isHot ? t.text : t.muted), align: .center)
             if b.active { fillRound(NSRect(x: r.minX + 4, y: r.maxY - 3, width: r.width - 8, height: 3), 1.5, t.accent) }
         case .row:
-            if b.active { fillRound(r, 7, t.accentSoft, border: t.accent.withAlphaComponent(0.55)) } else if isHot { fillRound(r, 7, isDown ? t.press : t.hover) }
+            if b.active { fillRound(r, 6, t.accentSoft, border: t.accentLine) } else if isHot { fillRound(r, 6, isDown ? t.press : t.hover) }
             drawSymbol(b.icon, in: NSRect(x: r.minX + 10, y: r.minY, width: 22, height: r.height), size: 15, color: b.disabled ? t.disabled : (b.tint ?? t.icon))
             drawText(b.text, in: NSRect(x: r.minX + 42, y: r.minY, width: r.width - 50, height: r.height), font: Fonts.body(14), color: b.disabled ? t.disabled : t.text)
         case .icon:
@@ -110,6 +110,11 @@ class BtnView: NSView {
         case .primary:
             fillRound(r, 7, isHot ? t.accentHot : t.accent)
             drawText(b.text, in: r, font: Fonts.medium(13), color: t.onAccent, align: .center)
+        case .swatch:   // a round colour of the option bar; the chosen one carries a ring
+            if b.active { fillRound(r.insetBy(dx: -3, dy: -3), r.width / 2 + 3, nil, border: t.accent, width: 2) }
+            fillRound(r, r.width / 2, b.tint ?? .black, border: t.line)
+        case .label:
+            drawText(b.text, in: r, font: Fonts.medium(13), color: b.disabled ? t.disabled : t.text, align: .center)
         case .link:
             if isHot { fillRound(r, 6, t.hover) }
             drawSymbol(b.icon, in: NSRect(x: r.minX + 6, y: r.minY, width: 22, height: r.height), size: 15, color: b.tint ?? t.icon)
@@ -129,8 +134,8 @@ final class FloatStrip: BtnView {
 
 final class ChromeView: BtnView {
     unowned let c: ViewerWindowController
-    static let topH: CGFloat = 38, modeH: CGFloat = 44, statusH: CGFloat = 30, paneW: CGFloat = 262, railW: CGFloat = 46, sideW: CGFloat = 244
-    var rcView = NSRect.zero, rcPane = NSRect.zero, rcRail = NSRect.zero, rcSide = NSRect.zero, rcFind = NSRect.zero, rcPageBox = NSRect.zero, rcTrack = NSRect.zero
+    static let topH: CGFloat = 38, modeH: CGFloat = 44, optH: CGFloat = 38, statusH: CGFloat = 30, paneW: CGFloat = 262, railW: CGFloat = 46, sideW: CGFloat = 244
+    var rcOpt = NSRect.zero, rcView = NSRect.zero, rcPane = NSRect.zero, rcRail = NSRect.zero, rcSide = NSRect.zero, rcFind = NSRect.zero, rcPageBox = NSRect.zero, rcTrack = NSRect.zero
     private var dragZoom = false
     var paneScroll: CGFloat = 0, paneContentH: CGFloat = 0
 
@@ -189,7 +194,10 @@ final class ChromeView: BtnView {
         }
 
         // --- body rectangles ---
-        let bodyTop = Self.topH + Self.modeH, bodyBottom = H - Self.statusH
+        // The option bar of the armed tool (hint, text or pen settings, Undo, Done) pushes everything below it down, as on Windows.
+        rcOpt = c.showOptionBar ? NSRect(x: 0, y: Self.topH + Self.modeH, width: W, height: Self.optH) : .zero
+        if !rcOpt.isEmpty { btns.append(contentsOf: c.optionButtons(in: rcOpt)) }
+        let bodyTop = Self.topH + Self.modeH + rcOpt.height, bodyBottom = H - Self.statusH
         rcPane = c.showPane ? NSRect(x: 0, y: bodyTop, width: Self.paneW, height: bodyBottom - bodyTop) : .zero
         rcRail = NSRect(x: W - Self.railW, y: bodyTop, width: Self.railW, height: bodyBottom - bodyTop)
         rcSide = has && c.sideMode != 0 ? NSRect(x: rcRail.minX - Self.sideW, y: bodyTop, width: Self.sideW, height: bodyBottom - bodyTop) : .zero
@@ -286,9 +294,18 @@ final class ChromeView: BtnView {
             let x = rcFind.minX - (c.matchCount > 0 ? 66 : 8) - w
             drawText(c.searchStatus, in: NSRect(x: x, y: rcFind.minY, width: w, height: rcFind.height), font: Fonts.body(12), color: t.muted, align: .right)
         }
+        if !rcOpt.isEmpty {
+            t.accentSoft.setFill(); rcOpt.fill()
+            t.accentLine.setFill(); NSRect(x: 0, y: rcOpt.maxY - 1, width: W, height: 1).fill()
+            drawText(c.toolHint, in: NSRect(x: 12, y: rcOpt.minY, width: c.optionHintWidth, height: rcOpt.height), font: Fonts.bold(14.5), color: t.accent)
+            if !c.fontBox.isEmpty {
+                fillRound(c.fontBox, 5, t.surface, border: t.line)
+                drawSymbol("chevron.down", in: NSRect(x: c.fontBox.maxX - 22, y: c.fontBox.minY, width: 18, height: c.fontBox.height), size: 9, color: t.muted, weight: .semibold)
+            }
+        }
         // pane
         if c.showPane {
-            t.panel.setFill(); rcPane.fill()
+            t.bar.setFill(); rcPane.fill()
             t.line.setFill(); NSRect(x: rcPane.maxX - 1, y: rcPane.minY, width: 1, height: rcPane.height).fill()
         }
         if has, c.gridMode {
@@ -313,7 +330,6 @@ final class ChromeView: BtnView {
         t.line.setFill(); NSRect(x: 0, y: H - Self.statusH, width: W, height: 1).fill()
         if has {
             drawText(L("Page \(c.pageNumber) / \(c.pageCount)", "หน้า \(c.pageNumber) / \(c.pageCount)"), in: NSRect(x: 14, y: H - Self.statusH, width: 260, height: Self.statusH), font: Fonts.body(12), color: t.muted)
-            if c.armedTool != 0 { drawText(c.toolHint, in: NSRect(x: 150, y: H - Self.statusH, width: max(0, rcTrack.minX - 200), height: Self.statusH), font: Fonts.body(12), color: t.accent) }
             // zoom slider: track, 100% tick and thumb
             let cy = rcTrack.midY, tickX = rcTrack.minX + rcTrack.width * ViewerWindowController.sliderPos(100)
             let grey = t.dark ? rgb(110, 114, 124) : rgb(170, 175, 186)
@@ -328,7 +344,7 @@ final class ChromeView: BtnView {
         for (i, b) in btns.enumerated() { draw(b, index: i, theme: t) }
         // pane title, drawn over rows that have scrolled under it
         if c.showPane {
-            t.panel.setFill(); NSRect(x: 0, y: rcPane.minY, width: rcPane.width - 1, height: 46).fill()
+            t.bar.setFill(); NSRect(x: 0, y: rcPane.minY, width: rcPane.width - 1, height: 46).fill()
             drawText(c.paneNames[c.paneTab], in: NSRect(x: 16, y: rcPane.minY + 8, width: 180, height: 32), font: Fonts.bold(16), color: t.text)
             if let i = btns.firstIndex(where: { $0.icon == "xmark" && $0.style == .icon }) { draw(btns[i], index: i, theme: t) }
         }
@@ -381,7 +397,8 @@ struct PaneItem {
 final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate {
     static let shared = ViewerWindowController()
 
-    let pdfView = PDFView()
+    let pdfView = PageView()
+    let overlay = EditOverlay()
     let thumbs = PDFThumbnailView()
     let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
@@ -406,11 +423,16 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
     var toolDown = NSPoint.zero
     var ts = ToolState()
     var lastTextStyle = TextStyle()
+    var typing: Typing?                 // the box being typed into on the page
+    var fontBox = NSRect.zero           // the font field of the option bar
+    var menuPoint: (PDFPage, NSPoint)?  // where the page was right-clicked
+    var inkColor = Prefs.ink, inkWidth = Prefs.inkWidth   // the colour is shared with typed text
+    var lineCache: [ObjectIdentifier: [NSRect]] = [:]   // text lines of pages, for the frames of the edit tool
     var gridMode = false
     let grid = PDFThumbnailView()
     var preDrag: (Data, [PDFPage])?   // the document as it was when the mouse went down in a thumbnail view
 
-    var paneNames: [String] { [L("All tools", "เครื่องมือทั้งหมด"), L("Edit", "แก้ไข"), L("Convert", "แปลงไฟล์"), "Comment"] }
+    var paneNames: [String] { [L("All tools", "เครื่องมือทั้งหมด"), L("Edit", "แก้ไข"), L("Convert", "แปลงไฟล์"), L("Sign", "เซ็นเอกสาร"), "Comment"] }
     var pageCount: Int { pdfView.document?.pageCount ?? 0 }
     var pageNumber: Int { (pdfView.currentPage.flatMap { pdfView.document?.index(for: $0) } ?? 0) + 1 }
     var zoomPercent: CGFloat { pdfView.scaleFactor * 100 }
@@ -467,7 +489,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         findField.action = #selector(searchSubmitted(_:))
         pageField.alignment = .center
         pageField.action = #selector(pageEntered(_:))
-        for v in [pdfView, grid, thumbs, outlineScroll, strip, findField, pageField] as [NSView] { chrome.addSubview(v) }
+        pdfView.owner = self; overlay.c = self
+        for v in [pdfView, overlay, grid, thumbs, outlineScroll, strip, findField, pageField] as [NSView] { chrome.addSubview(v) }
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(viewChanged(_:)), name: .PDFViewPageChanged, object: pdfView)
@@ -488,6 +511,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         let ch = chrome!, has = hasDoc
         pdfView.isHidden = !has || gridMode
         pdfView.frame = ch.rcView
+        overlay.isHidden = pdfView.isHidden
+        overlay.frame = ch.rcView
+        overlay.needsDisplay = true
+        placeTyping()
         grid.isHidden = !(has && gridMode)
         grid.frame = NSRect(x: ch.rcView.minX, y: ch.rcView.minY + 46, width: ch.rcView.width, height: max(0, ch.rcView.height - 46))
         grid.maximumNumberOfColumns = max(1, Int((ch.rcView.width - 40) / 190))
@@ -495,21 +522,19 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         if has {
             // (icon, tip, tool number or -1 for a plain action, action)
             let tools: [(String, String, Int, () -> Void)] = [
-                ("cursorarrow", L("Select text", "เลือกข้อความ"), 0, { [unowned self] in disarm() }),
-                ("hand.raised", L("Hand: drag to move the page", "มือ: ลากเพื่อเลื่อนหน้า"), 11, { [unowned self] in useTool(11) }),
-                ("cursorarrow.rays", L("Edit text and objects", "แก้ไขข้อความและรูปภาพ"), 9, { [unowned self] in useTool(9) }),
+                ("cursorarrow", L("Select text and objects", "เลือกข้อความและวัตถุ"), 0, { [unowned self] in leaveTool(); refreshChrome() }),
+                ("hand.raised", L("Hand tool: drag to scroll", "เครื่องมือมือ: ลากเพื่อเลื่อนหน้า"), 11, { [unowned self] in useTool(11) }),
+                ("character.cursor.ibeam", L("Edit text and images", "แก้ไขข้อความและรูปภาพ"), 9, { [unowned self] in useTool(9) }),
                 ("textformat", L("Add text", "เพิ่มข้อความ"), 5, { [unowned self] in useTool(5) }),
-                ("pencil.tip", L("Draw or write", "วาดหรือเขียน"), 6, { [unowned self] in useTool(6) }),
+                ("pencil.tip", L("Draw", "วาดหรือเขียน"), 6, { [unowned self] in useTool(6) }),
                 ("highlighter", L("Highlight text", "ไฮไลต์ข้อความ"), 1, { [unowned self] in useTool(1) }),
-                ("underline", L("Underline text", "ขีดเส้นใต้ข้อความ"), 2, { [unowned self] in useTool(2) }),
-                ("strikethrough", L("Strike through text", "ขีดฆ่าข้อความ"), 3, { [unowned self] in useTool(3) }),
                 ("note.text", L("Sticky note", "โน้ตแปะ"), 4, { [unowned self] in useTool(4) }),
                 ("seal", L("Stamp", "ตราประทับ"), -1, { [unowned self] in showStampMenu(nil) }),
-                ("signature", L("Sign document", "เซ็นเอกสาร"), -1, { [unowned self] in showSignMenu(nil) }),
-                ("photo", L("Insert image", "แทรกรูปภาพ"), -1, { [unowned self] in insertImage(nil) })]
-            strip.frame = NSRect(x: ch.rcView.minX + 12, y: ch.rcView.minY + 12, width: 42, height: CGFloat(tools.count) * 36 + 6)
+                ("signature", L("Sign", "เซ็นเอกสาร"), -1, { [unowned self] in showSignMenu(nil) }),
+                ("photo", L("Insert image or stamp", "แทรกรูปภาพหรือตราประทับ"), -1, { [unowned self] in insertImage(nil) })]
+            strip.frame = NSRect(x: ch.rcView.minX + 10, y: ch.rcView.minY + 12, width: 42, height: CGFloat(tools.count) * 36 + 6)
             strip.btns = tools.enumerated().map { i, t in
-                Btn(rect: NSRect(x: 5, y: 5 + CGFloat(i) * 36, width: 32, height: 32), style: .icon, icon: t.0, active: t.2 == armedTool, tip: t.1, action: t.3)
+                Btn(rect: NSRect(x: 4, y: 4 + CGFloat(i) * 36, width: 34, height: 34), style: .icon, icon: t.0, active: t.2 == armedTool, tip: t.1, action: t.3)
             }
             strip.setTips()
             strip.needsDisplay = true
@@ -612,9 +637,16 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
 
     // MARK: tools pane
 
-    @objc func togglePane() { showPane.toggle(); refreshChrome() }
+    @objc func togglePane() {
+        showPane.toggle()
+        if showPane, paneTab == 1 { enterEdit() } else { leaveTool() }
+        refreshChrome()
+    }
+    /// Opening the Edit tab turns the edit tool on straight away (frames appear, things can be dragged at once); closing it or
+    /// going to another tab returns to the select tool. The same as on Windows.
     func selectPane(_ i: Int) {
         if showPane && paneTab == i { showPane = false } else { showPane = true; paneTab = i; chrome.paneScroll = 0 }
+        if showPane, paneTab == 1 { enterEdit() } else { leaveTool() }
         refreshChrome()
     }
     func paneItems() -> [PaneItem] {
@@ -629,9 +661,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
                       row(L("Export as Word", "ส่งออกเป็น Word"), "doc.richtext", Tint.blue) { [unowned self] in exportWordFile(nil) },
                       row(L("Export as text (.txt)", "ส่งออกเป็นข้อความ (.txt)"), "doc.plaintext", nil) { [unowned self] in exportTextFile(nil) }]
         let text = row(L("Add text", "เพิ่มข้อความ"), "textformat", Tint.blue, tool: 5) { [unowned self] in useTool(5) }
-        let draw = row(L("Draw or write", "วาดหรือเขียน"), "pencil.tip", Tint.pink, tool: 6) { [unowned self] in useTool(6) }
+        let draw = row(L("Draw", "วาดหรือเขียน"), "pencil.tip", Tint.pink, tool: 6) { [unowned self] in useTool(6) }
         let highlight = row(L("Highlight text", "ไฮไลต์ข้อความ"), "highlighter", Tint.amber, tool: 1) { [unowned self] in useTool(1) }
-        let image = row(L("Insert image", "แทรกรูปภาพ"), "photo", Tint.green) { [unowned self] in insertImage(nil) }
+        let image = row(L("Insert image or stamp", "แทรกรูปภาพหรือตราประทับ"), "photo", Tint.green) { [unowned self] in insertImage(nil) }
         let stamp = row(L("Stamp", "ตราประทับ"), "seal", Tint.red) { [unowned self] in showStampMenu(nil) }
         let sign = row(L("Sign document", "เซ็นเอกสาร"), "signature", Tint.violet) { [unowned self] in showSignMenu(nil) }
         let addRows = [text, draw, highlight, image, stamp]
@@ -648,7 +680,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         let up = row(L("Move this page up", "ย้ายหน้านี้ขึ้น"), "arrow.up", nil) { [unowned self] in movePageUp(nil) }
         let down = row(L("Move this page down", "ย้ายหน้านี้ลง"), "arrow.down", nil) { [unowned self] in movePageDown(nil) }
         let gridRow = row(L("Organize pages in a grid", "จัดการหน้าแบบกริด"), "square.grid.3x3", Tint.violet) { [unowned self] in toggleGrid(nil) }
-        let undoRow = row(L("Undo last change", "เลิกทำรายการล่าสุด"), "arrow.uturn.backward", nil) { [unowned self] in selectObject(nil); tab?.doc.undoManager?.undo(); refreshChrome() }
+        let undoRow = row(L("Undo last item", "เลิกทำรายการล่าสุด"), "arrow.uturn.backward", nil) { [unowned self] in undoLast() }
         var security = [row(L("Remove password", "ปลดล็อกรหัสผ่าน"), "lock.open", Tint.orange) { [unowned self] in unlockPassword(nil) },
                         row(L("Protect with password", "ใส่รหัสผ่าน"), "lock", Tint.orange) { [unowned self] in protectWithPassword(nil) },
                         row(L("Redact", "ปกปิดข้อมูล (Redact)"), "rectangle.fill", nil, tool: 7) { [unowned self] in useTool(7) }]
@@ -664,13 +696,16 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
                         row(L("Document properties", "คุณสมบัติเอกสาร"), "info.circle", nil) { [unowned self] in showProperties(nil) }]
         switch paneTab {
         case 1:
-            return [head(L("Edit page content", "แก้ไขเนื้อหาในหน้า")),
-                    row(L("Edit text and objects", "แก้ไขข้อความและรูปภาพ"), "cursorarrow.rays", Tint.violet, tool: 9) { [unowned self] in useTool(9) },
-                    head(L("Add to the page", "เพิ่มลงบนหน้า"))] + addRows + [sign, undoRow,
+            return [head(L("Content editing", "แก้ไขเนื้อหาในหน้า")),
+                    row(L("Edit text and images", "แก้ไขข้อความและรูปภาพ"), "cursorarrow", Tint.violet, tool: 9) { [unowned self] in useTool(9) },
+                    head(L("Add to page", "เพิ่มลงบนหน้า")), text, draw, highlight, image, undoRow,
                     head(L("Organize pages", "จัดการหน้า")), gridRow, rotate, rotateAllRow, up, down, insert, extract, delete, head(L("Decorate", "ตกแต่ง"))] + decorate
         case 2:
             return [head(L("Create PDF", "สร้าง PDF"))] + create + [head(L("Export from PDF", "ส่งออกจาก PDF"))] + export + [split]
         case 3:
+            return [head(L("Sign", "เซ็นเอกสาร")), sign, stamp, image,
+                    head(L("Certificates", "ใบรับรอง")), row(L("Digital signatures", "ดูลายเซ็นและใบรับรอง"), "checkmark.seal", Tint.orange) { [unowned self] in showSignatures(nil) }]
+        case 4:
             var items = [head(L("Add comments", "เพิ่ม comment")),
                          row(L("Sticky note", "โน้ตแปะ"), "note.text", Tint.amber, tool: 4) { [unowned self] in useTool(4) }, stamp, highlight,
                          row(L("Underline text", "ขีดเส้นใต้ข้อความ"), "underline", Tint.pink, tool: 2) { [unowned self] in useTool(2) },
@@ -838,7 +873,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         pdfView.go(to: p)
         window?.makeFirstResponder(pdfView)
     }
-    @objc private func viewChanged(_ note: Notification) { updatePageDisplay() }
+    @objc private func viewChanged(_ note: Notification) { updatePageDisplay(); overlay.needsDisplay = true; placeTyping() }
     @objc private func thumbnailsEdited(_ note: Notification) { DispatchQueue.main.async { [weak self] in self?.pagesWereDragged(); self?.updatePageDisplay() } }   // pages were reordered by dragging
     func updatePageDisplay() {
         if pageField.currentEditor() == nil { pageField.stringValue = hasDoc ? "\(pageNumber)" : "" }
@@ -913,26 +948,24 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
             }
             return
         }
+        endTyping(commit: true)
         selectObject(nil)
         armedTool = armedTool == n ? 0 : n
         if armedTool != 0 { pdfView.clearSelection() }
         refreshChrome()
     }
+    /// The bold line at the left of the option bar: the same words as on Windows.
     var toolHint: String {
-        let esc = L(". Press Esc to finish", " กด Esc เพื่อจบ")
         switch armedTool {
-        case 1: return L("Highlight: drag over the text to mark", "ไฮไลต์: ลากคลุมข้อความที่ต้องการ") + esc
-        case 2: return L("Underline: drag over the text to mark", "ขีดเส้นใต้: ลากคลุมข้อความที่ต้องการ") + esc
-        case 3: return L("Strike through: drag over the text to mark", "ขีดฆ่า: ลากคลุมข้อความที่ต้องการ") + esc
-        case 4: return L("Note: click on the page where the note goes", "โน้ต: คลิกบนหน้าเอกสารตรงที่ต้องการวางโน้ต")
-        case 5: return L("Text: click on the page where the text goes", "ข้อความ: คลิกบนหน้าเอกสารตรงที่ต้องการวางข้อความ")
-        case 6: return L("Draw: drag on the page", "วาด: ลากบนหน้าเอกสาร") + esc
-        case 7: return L("Redact: drag a box over what must be hidden, then choose Apply redaction", "ปกปิดข้อมูล: ลากกรอบคลุมส่วนที่ต้องการปิด แล้วเลือก ปกปิดถาวร") + esc
+        case 9, 0: return L("Edit: click to select, drag to move, double-click text to edit", "แก้ไข: คลิกเพื่อเลือก ลากเพื่อย้าย ดับเบิลคลิกข้อความเพื่อแก้")
+        case 5: return L("Add text: click on the page and start typing", "เพิ่มข้อความ: คลิกบนหน้าแล้วพิมพ์ได้เลย")
+        case 6: return L("Draw: drag on the page", "วาดหรือเขียน: ลากเมาส์บนหน้า")
+        case 4: return L("Note: click where you want it, then type", "โน้ต: คลิกตำแหน่งที่ต้องการแล้วพิมพ์")
+        case 2: return L("Underline: drag across text", "ขีดเส้นใต้: ลากเลือกข้อความ")
+        case 3: return L("Strike through: drag across text", "ขีดฆ่า: ลากเลือกข้อความ")
+        case 7: return L("Redact: drag a box over what must be hidden, then choose Apply redaction", "ปกปิดข้อมูล: ลากกรอบคลุมส่วนที่ต้องการปิด แล้วเลือก ปกปิดถาวร")
         case 8: return L("Link: drag a box where the link goes", "ลิงก์: ลากกรอบตรงที่ต้องการวางลิงก์")
-        case 9: return L("Edit: click text to change it, click an object to select, drag it to move, drag on the page to lift an area as a picture, drag its lower right corner to resize, Delete removes", "แก้ไข: คลิกข้อความเพื่อแก้ คลิกวัตถุเพื่อเลือก ลากเพื่อย้าย ลากบนหน้าเพื่อยกบริเวณนั้นเป็นรูป ลากมุมขวาล่างเพื่อปรับขนาด กด Delete เพื่อลบ") + esc
-        case 11: return L("Hand: drag to move the page", "มือ: ลากเพื่อเลื่อนหน้า") + esc
-        case 10: return L("Click on the page where it goes", "คลิกบนหน้าเอกสารตรงที่ต้องการวาง")
-        default: return ""
+        default: return L("Highlight: drag across text", "ไฮไลต์: ลากเลือกข้อความ")
         }
     }
     func installToolMonitor() {
@@ -945,7 +978,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
             }
             return e
         }
-        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) { [unowned self] e in handleTool(e) }
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown, .mouseMoved]) { [unowned self] e in handleTool(e) }
+        installEditObservers()
     }
 
     @objc func highlightSelection(_ sender: Any?) { markup(.highlight, color: Prefs.highlight.withAlphaComponent(0.5), name: L("Highlight", "ไฮไลต์")) }

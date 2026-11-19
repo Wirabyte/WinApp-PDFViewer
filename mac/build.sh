@@ -17,6 +17,7 @@ lipo -create build/W-PDFViewer-arm64 build/W-PDFViewer-x86_64 -output "$BIN"
 
 cp Info.plist "$APP/Contents/Info.plist"
 cp Fonts/*.ttf "$APP/Contents/Resources/"   # Sarabun and Prompt, the same fonts as the Windows app
+cp -R Office "$APP/Contents/Resources/Office"   # the W-PDF ribbon tab for Word, Excel and PowerPoint (made by tools/make_addins.py)
 
 # App icon: every size macOS asks for, made from the 1024 px artwork.
 ICONSET="build/AppIcon.iconset"

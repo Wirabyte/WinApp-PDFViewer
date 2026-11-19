@@ -15,7 +15,7 @@ enum Prefs {
     static var layout: Int { d.integer(forKey: "layout") }                            // 0 single, 1 two pages, 2 book
     static var continuous: Bool { d.object(forKey: "continuous") as? Bool ?? true }
     static var showPane: Bool { d.object(forKey: "showPane") as? Bool ?? true }
-    static var inkWidth: CGFloat { let v = d.double(forKey: "inkWidth"); return v > 0 ? CGFloat(v) : 2.2 }
+    static var inkWidth: CGFloat { let v = d.double(forKey: "inkWidth"); return v > 0 ? CGFloat(v) : 2.0 }
     static func color(_ key: String, _ fallback: NSColor) -> NSColor {
         guard let a = d.array(forKey: key) as? [Double], a.count == 3 else { return fallback }
         return NSColor(srgbRed: CGFloat(a[0]), green: CGFloat(a[1]), blue: CGFloat(a[2]), alpha: 1)
@@ -25,7 +25,7 @@ enum Prefs {
         d.set([Double(s.redComponent), Double(s.greenComponent), Double(s.blueComponent)], forKey: key)
     }
     static var highlight: NSColor { color("highlightColor", .systemYellow) }
-    static var ink: NSColor { color("inkColor", rgb(220, 38, 38)) }
+    static var ink: NSColor { color("inkColor", rgb(26, 26, 26)) }
 }
 
 extension ViewerWindowController {
@@ -239,27 +239,119 @@ extension ViewerWindowController {
 
     // MARK: presentations and spreadsheets
 
+    /// Runs an AppleScript and returns the error text, nil when it went through.
+    static func runScript(_ src: String) -> String? {
+        var err: NSDictionary?
+        NSAppleScript(source: src)?.executeAndReturnError(&err)
+        return err.map { "\($0[NSAppleScript.errorMessage] ?? "error") (\($0[NSAppleScript.errorNumber] ?? 0))" }
+    }
+    /// Test aid: notes every window an Office app puts on screen (owner, size, time), so a run without a person can tell
+    /// whether a permission dialog came up. Window titles of other apps are not readable, sizes are.
+    static func watchWindows(to path: String) {
+        DispatchQueue.global().async {
+            var seen = Set<String>(), lines = ["start"]
+            let t0 = Date()
+            while true {
+                for w in (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [] {
+                    guard let o = w[kCGWindowOwnerName as String] as? String, o.contains("Microsoft"), let b = w[kCGWindowBounds as String] as? [String: Any] else { continue }
+                    let key = "\(o) \(b["Width"] ?? 0)x\(b["Height"] ?? 0) layer \(w[kCGWindowLayer as String] ?? 0) \(w[kCGWindowName as String] ?? "")"
+                    if seen.insert(key).inserted { lines.append(String(format: "%.1f ", Date().timeIntervalSince(t0)) + key) }
+                }
+                try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        }
+    }
+    static var lastConvertError = ""
+    static func isRunning(_ id: String) -> Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }
+
+    /// Word, Excel and PowerPoint make the PDF themselves when Microsoft Office is installed: the result looks exactly like the document.
+    /// The Office apps are sandboxed and ask the user before touching a file they were not handed by the user. Their sandbox makes one
+    /// exception: files whose name starts with "~$" (their own lock files) may be read and written anywhere. The copy and the PDF use
+    /// such names, so the conversion runs without a "Grant File Access" question. (Office's shared folder is closed to other apps.)
+    static func convertWithOffice(_ url: URL) -> PDFDocument? {
+        let ext = url.pathExtension.lowercased()
+        let id: String, body: String
+        let fm = FileManager.default
+        // Excel is the exception to the above: it asks "replace?" for a prepared file and wants the folder granted when it saves.
+        // Its files therefore live in one fixed folder of this app, which the user grants once ("Grant File Access"); Excel remembers it.
+        let excel = ["xlsx", "xls", "csv"].contains(ext)
+        let support = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory).appendingPathComponent("W-PDFViewer/Office")
+        let box = excel ? support : fm.temporaryDirectory.appendingPathComponent("wpdf-office"), key = "~$" + UUID().uuidString.prefix(8)
+        let src = box.appendingPathComponent(key + "." + ext), out = box.appendingPathComponent(key + ".pdf")
+        let q = { (u: URL) in "\"" + u.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+        if ["docx", "doc", "rtf", "odt"].contains(ext) {
+            id = "com.microsoft.Word"
+            body = "open POSIX file \(q(src))\nsave as active document file name \(q(out)) file format format PDF\ntry\nclose active document saving no\nend try"
+        } else if excel {
+            id = "com.microsoft.Excel"
+            body = "open POSIX file \(q(src))\nsave workbook as active workbook filename \(q(out)) file format PDF file format\ntry\nclose active workbook saving no\nend try"
+        } else if ["pptx", "ppt"].contains(ext) {
+            id = "com.microsoft.Powerpoint"
+            body = "open POSIX file \(q(src))\ndelay 1\nsave active presentation in (POSIX file \(q(out))) as save as PDF\ntry\nclose active presentation saving no\nend try"
+        } else { return nil }
+        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil else { return nil }
+        do { try fm.createDirectory(at: box, withIntermediateDirectories: true); try fm.copyItem(at: url, to: src); if !excel { try Data().write(to: out) } } catch { lastConvertError = "copy: \(error.localizedDescription)"; return nil }
+        let ours = !isRunning(id)
+        defer { try? fm.removeItem(at: src); try? fm.removeItem(at: out); if ours { _ = runScript("tell application id \"\(id)\" to quit saving no") } }
+        if let e = runScript("with timeout of 120 seconds\ntell application id \"\(id)\"\n\(body)\nend tell\nend timeout") { lastConvertError = "\(id): \(e)"; return nil }
+        // PowerPoint returns before the file is complete.
+        for _ in 0..<40 where ((try? fm.attributesOfItem(atPath: out.path))?[.size] as? Int ?? 0) == 0 { Thread.sleep(forTimeInterval: 0.25) }
+        guard let data = try? Data(contentsOf: out), !data.isEmpty else { lastConvertError = "\(id): no file"; return nil }
+        return PDFDocument(data: data)
+    }
+
+    /// Any office file to PDF: Microsoft Office when it is there, otherwise Keynote and Numbers, otherwise the system's text engine.
+    static func convertOffice(_ url: URL) -> PDFDocument? {
+        lastConvertError = ""
+        if let d = convertWithOffice(url), d.pageCount > 0 { return d }
+        let viaApp = ["pptx", "ppt", "key", "xlsx", "xls", "numbers"].contains(url.pathExtension.lowercased())
+        return viaApp ? convertWithApp(url) : officeToPDF(url)
+    }
+
     /// PowerPoint, Keynote, Excel and Numbers files are converted by Keynote or Numbers, which come with macOS.
     static func convertWithApp(_ url: URL) -> PDFDocument? {
         let ext = url.pathExtension.lowercased()
-        let app = ["pptx", "ppt", "key"].contains(ext) ? "Keynote" : (["xlsx", "xls", "numbers", "csv"].contains(ext) ? "Numbers" : "Pages")
+        let name = ["pptx", "ppt", "key"].contains(ext) ? "Keynote" : (["xlsx", "xls", "numbers", "csv"].contains(ext) ? "Numbers" : "Pages")
+        // The apps are addressed by bundle id: their names differ between versions ("Keynote", "Keynote Creator Studio").
+        guard let id = ["com.apple.\(name)", "com.apple.iWork.\(name)"].first(where: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) else { return nil }
+        let app = "id \"\(id)\""
         let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         let esc = { (s: String) in s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
         let src = """
-        tell application "\(app)"
+        tell application \(app)
             set d to open POSIX file "\(esc(url.path))"
             export d to POSIX file "\(esc(out.path))" as PDF
             close d saving no
         end tell
         """
+        // An app this conversion started is closed again afterwards (Keynote would otherwise leave its Warnings window on screen).
+        let ours = !isRunning(id)
         var err: NSDictionary?
         NSAppleScript(source: src)?.executeAndReturnError(&err)
-        defer { try? FileManager.default.removeItem(at: out) }
+        defer { try? FileManager.default.removeItem(at: out); if ours { _ = runScript("tell application \(app) to quit saving no") } }
         guard err == nil, let data = try? Data(contentsOf: out) else { return nil }
         return PDFDocument(data: data)
     }
 
     // MARK: simulated mouse (test switches)
+
+    /// Real mouse events put into the application's queue, so they travel the whole way a hardware click does:
+    /// event monitors, the window, the view under the pointer, tracking loops. Coordinates are fractions of the window.
+    func postMouse(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
+        guard let w = window else { return }
+        let b = chrome.bounds
+        func point(_ fx: CGFloat, _ fy: CGFloat) -> NSPoint { chrome.convert(NSPoint(x: b.width * fx, y: b.height * fy), to: nil) }
+        var t = ProcessInfo.processInfo.systemUptime
+        func post(_ type: NSEvent.EventType, _ p: NSPoint) {
+            t += 0.01
+            if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: t, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) { NSApp.postEvent(e, atStart: false) }
+        }
+        let a = point(x1, y1), c = point(x2, y2)
+        post(.leftMouseDown, a)
+        if a != c { for k in 1...12 { let f = CGFloat(k) / 12; post(.leftMouseDragged, NSPoint(x: a.x + (c.x - a.x) * f, y: a.y + (c.y - a.y) * f)) } }
+        post(.leftMouseUp, c)
+    }
 
     /// Presses at (x1, y1), drags to (x2, y2) and releases, through the same code as a real mouse.
     /// Coordinates are fractions of the page area: 0,0 is its top left and 1,1 its bottom right.

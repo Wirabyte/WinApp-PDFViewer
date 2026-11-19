@@ -30,7 +30,14 @@ struct ToolState {
     var pts: [NSPoint] = []
     var temp: PDFAnnotation?            // shown only while dragging
     var selected: PDFAnnotation?        // object picked with the edit tool
-    var frame: PDFAnnotation?           // dashed frame around it
+    var frame: PDFAnnotation?           // no longer used: the overlay draws the selection
+    var box: NSRect?                    // a piece of the page itself picked with the edit tool (nothing changed yet)
+    var boxPage: PDFPage?
+    var boxDrag = false                 // the mouse went down on that piece: dragging lifts it
+    var editDrag = false                // this press belongs to select / move / resize
+    var startView = NSPoint.zero        // where the press began, in view points
+    var oldFont: NSFont?
+    var liftGroup = false               // an undo group opened by a lift is still open
     var oldBounds = NSRect.zero
     var resizing = false, moved = false
     var grab = NSPoint.zero
@@ -43,11 +50,11 @@ struct ToolState {
 
 struct TextStyle {
     var text = ""
-    var family = "Helvetica Neue"
+    var family = "Tahoma"               // the defaults are those of the Windows app
     var size: CGFloat = 14
     var bold = false, italic = false
-    var align = 0                       // 0 left, 1 centre, 2 right
-    var color = NSColor.black
+    var align = 0                       // 0 left, 1 centre, 2 right, 3 justified
+    var color = rgb(26, 26, 26)
     var font: NSFont {
         var traits: NSFontTraitMask = []
         if bold { traits.insert(.boldFontMask) }
@@ -169,28 +176,57 @@ extension ViewerWindowController {
         return dir.appendingPathComponent("signature.png")
     }
 
-    // MARK: mouse and keyboard while a tool is armed
+    // MARK: mouse and keyboard on the page
+    // The behaviour follows the Windows app (OnLDown, OnMove, OnLUp, OnKey in native/src/main.cpp): the edit tool picks page
+    // content with one click, drags it away, edits text on a double click; text is typed on the page itself.
 
     func handleTool(_ e: NSEvent) -> NSEvent? {
-        guard e.window === window, hasDoc, armedTool != 0 else { return e }
+        guard e.window === window, hasDoc, !gridMode else { return e }
         if e.type == .keyDown {
-            if window?.firstResponder is NSTextView { return e }   // typing in the find or page box
-            if e.keyCode == 53 { disarm(); return nil }
-            if e.keyCode == 51 || e.keyCode == 117, armedTool == 9, let a = ts.selected, let page = a.page {
-                selectObject(nil)
-                remove(a, from: page, name: L("Delete", "ลบ"))
-                return nil
+            if let t = typing, window?.firstResponder === t.view {
+                if e.keyCode == 53 { endTyping(commit: false); return nil }                                         // Esc: give up the typing only
+                if e.keyCode == 36, e.modifierFlags.contains(.command) { endTyping(commit: true); return nil }     // Cmd+Return: done
+                return e
             }
+            if window?.firstResponder is NSTextView { return e }   // typing in the find or page box
+            if e.keyCode == 53 {
+                if armedTool != 0 { leaveTool(); return nil }
+                if ts.selected != nil || ts.box != nil { selectObject(nil); return nil }
+                return e
+            }
+            if e.keyCode == 51 || e.keyCode == 117, deleteSelected() { return nil }
             return e
         }
         let p = chrome.convert(e.locationInWindow, from: nil)
         let inside = chrome.rcView.contains(p) && !strip.frame.contains(p)
         let vp = pdfView.convert(e.locationInWindow, from: nil)
+        let overTyping = typing.map { $0.view.frame.contains(overlay.convert(e.locationInWindow, from: nil)) } ?? false
+        if e.type == .mouseMoved {   // the cursor of the tool, as on Windows; PDFView would put its own back
+            guard inside, !overTyping, armedTool != 0, !ts.dragging else { return e }
+            switch armedTool {
+            case 9: NSCursor.arrow.set()
+            case 11: NSCursor.openHand.set()
+            case 4, 6, 7, 8: NSCursor.crosshair.set()
+            default: return e
+            }
+            return nil
+        }
+        if typing != nil, e.type == .leftMouseDown {
+            if overTyping, inside { return e }                 // a click in the box being typed in
+            if !inside {
+                if chrome.rcOpt.contains(p) { return e }       // colour, font, size, alignment apply to the open box
+                endTyping(commit: true)
+                return e
+            }
+            endTyping(commit: true)                            // a click anywhere else on the page finishes the text
+            return nil
+        }
         if armedTool == 11 {   // hand: drag the page around
             switch e.type {
             case .leftMouseDown:
                 guard inside else { return e }
                 ts.dragging = true; ts.grab = e.locationInWindow
+                NSCursor.closedHand.set()
                 return nil
             case .leftMouseDragged:
                 guard ts.dragging else { return e }
@@ -207,24 +243,29 @@ extension ViewerWindowController {
         switch e.type {
         case .leftMouseDown:
             guard inside, let page = pdfView.page(for: vp, nearest: true) else { return e }
-            if armedTool <= 3 { return e }   // PDFView makes the text selection itself
             let pt = pdfView.convert(vp, to: page)
-            ts.dragging = true; ts.page = page; ts.start = pt; ts.pts = [pt]; ts.moved = false
-            if armedTool == 9 { beginEdit(page, pt) }
+            if armedTool == 0 {   // select tool: what was added with the app can still be picked, moved, resized and edited
+                guard beginEdit(page, pt, originals: false) else { return e }
+                ts.dragging = true; ts.editDrag = true; ts.page = page; ts.start = pt; ts.startView = vp; ts.moved = false
+                return nil
+            }
+            if armedTool <= 3 { return e }   // PDFView makes the text selection itself
+            ts.dragging = true; ts.editDrag = armedTool == 9; ts.page = page; ts.start = pt; ts.startView = vp; ts.pts = [pt]; ts.moved = false
+            if armedTool == 9 { _ = beginEdit(page, pt, originals: true) }
             return nil
         case .leftMouseDragged:
             guard ts.dragging, let page = ts.page else { return e }
             let pt = pdfView.convert(vp, to: page)
-            if hypot(pt.x - ts.start.x, pt.y - ts.start.y) > 2 { ts.moved = true }
+            if hypot(vp.x - ts.startView.x, vp.y - ts.startView.y) > 4 { ts.moved = true }
+            if ts.editDrag { dragEdit(pt); return nil }
             switch armedTool {
             case 6: ts.pts.append(pt); showTemp(inkAnnotation(ts.pts), on: page)
             case 7, 8: showTemp(rectAnnotation(ts.start, pt, redact: armedTool == 7), on: page)
-            case 9: dragEdit(pt)
             default: break
             }
             return nil
         case .leftMouseUp:
-            if armedTool <= 3 {
+            if armedTool >= 1, armedTool <= 3 {
                 let tool = armedTool
                 if inside { DispatchQueue.main.async { [weak self] in self?.markSelection(tool) } }
                 return e
@@ -233,12 +274,17 @@ extension ViewerWindowController {
             ts.dragging = false
             let pt = pdfView.convert(vp, to: page), start = ts.start, tool = armedTool, clicks = e.clickCount
             clearTemp()
+            if ts.editDrag {
+                ts.editDrag = false
+                endEdit(page, pt, clicks: clicks, oneLine: e.modifierFlags.contains(.option))
+                return nil
+            }
             switch tool {
-            case 4, 5:
-                armedTool = 0; refreshChrome()
-                DispatchQueue.main.async { [weak self] in self?.place(tool, on: page, at: start) }
-            case 10:
-                if let a = placeImage(on: page, at: start) { armedTool = 9; selectObject(a); refreshChrome() }
+            case 4:   // a note is typed in a pale yellow box where it was clicked
+                var s = TextStyle(); s.size = 11
+                beginTyping(on: page, topLeft: start, style: s, wrap: 220, note: true)
+            case 5:   // the box reaches to the right margin of the page, as on Windows; the text wraps there
+                beginTyping(on: page, topLeft: start, style: lastTextStyle, wrap: max(120, page.bounds(for: .cropBox).maxX - 36 - start.x), autoWrap: true)
             case 6:
                 if ts.pts.count > 1 { add(inkAnnotation(ts.pts), to: page, name: L("Draw", "วาด")) }
             case 7:
@@ -247,7 +293,6 @@ extension ViewerWindowController {
             case 8:
                 let r = rectAnnotation(start, pt, redact: false).bounds
                 if r.width > 4, r.height > 4 { armedTool = 0; refreshChrome(); DispatchQueue.main.async { [weak self] in self?.askLink(on: page, rect: r) } }
-            case 9: endEdit(page, pt, clicks: clicks)
             default: break
             }
             return nil
@@ -267,7 +312,7 @@ extension ViewerWindowController {
         armedTool = 0
         selectObject(nil)
         clearTemp()
-        ts.dragging = false
+        ts.dragging = false; ts.editDrag = false
         refreshChrome()
     }
     private func markSelection(_ tool: Int) {
@@ -297,9 +342,9 @@ extension ViewerWindowController {
         path.move(to: NSPoint(x: pts[0].x - b.minX, y: pts[0].y - b.minY))
         for q in pts.dropFirst() { path.line(to: NSPoint(x: q.x - b.minX, y: q.y - b.minY)) }
         a.add(path)
-        let border = PDFBorder(); border.lineWidth = Prefs.inkWidth
+        let border = PDFBorder(); border.lineWidth = inkWidth   // colour and width come from the option bar
         a.border = border
-        a.color = Prefs.ink
+        a.color = inkColor
         return a
     }
     private func rectAnnotation(_ p: NSPoint, _ q: NSPoint, redact: Bool) -> PDFAnnotation {
@@ -312,91 +357,172 @@ extension ViewerWindowController {
 
     // MARK: select, move, resize, delete
 
+    private func isCover(_ a: PDFAnnotation) -> Bool { (a.value(forAnnotationKey: .name) as? String) == Self.coverMark }
+    /// Anything the edit tool may pick up.
     private func editable(_ a: PDFAnnotation) -> Bool {
-        if a === ts.frame || a === ts.temp || ts.redacts.contains(where: { $0.1 === a }) { return false }
+        if a === ts.temp || isCover(a) || ts.redacts.contains(where: { $0.1 === a }) { return false }
         return ["FreeText", "Stamp", "Ink", "Text", "Square", "Circle", "Line"].contains(a.type ?? "")
     }
+    /// What the app itself put on the page: these can be handled with the plain select tool too.
+    private func isAdded(_ a: PDFAnnotation) -> Bool { a is ImageAnnot || Self.isOwnText(a) }
+
+    /// The selection is drawn by the overlay (frame and handles), so nothing is added to the page for it.
     func selectObject(_ a: PDFAnnotation?) {
-        if let f = ts.frame { f.page?.removeAnnotation(f) }
-        ts.frame = nil
         ts.selected = a
-        guard let a, let page = a.page else { return }
-        let f = PDFAnnotation(bounds: a.bounds.insetBy(dx: -3, dy: -3), forType: .square, withProperties: nil)
-        let border = PDFBorder(); border.lineWidth = 1; border.style = .dashed; border.dashPattern = [4, 3]
-        f.border = border
-        f.color = Theme(dark: false).accent
-        page.addAnnotation(f)
-        ts.frame = f
+        ts.box = nil; ts.boxPage = nil; ts.boxDrag = false
+        overlay.needsDisplay = true
     }
-    private func beginEdit(_ page: PDFPage, _ pt: NSPoint) {
-        let hit = page.annotations.reversed().first { editable($0) && $0.bounds.insetBy(dx: -4, dy: -4).contains(pt) }
-        selectObject(hit)
-        guard let a = hit else { return }
-        ts.oldBounds = a.bounds
-        let kind = a.type ?? ""
-        ts.resizing = kind != "Text" && kind != "Ink" && hypot(pt.x - a.bounds.maxX, pt.y - a.bounds.minY) < 10
+    /// The grab area of the lower right handle, the only one that resizes (HandleRect on Windows).
+    private func onHandle(_ r: NSRect, _ pt: NSPoint) -> Bool {
+        let s = 1 / max(0.1, pdfView.scaleFactor)
+        return NSRect(x: r.maxX - 4 * s, y: r.minY - 12 * s, width: 16 * s, height: 16 * s).contains(pt)
+    }
+    private func startMove(_ a: PDFAnnotation, _ pt: NSPoint, resize: Bool) {
+        ts.oldBounds = a.bounds; ts.oldFont = a.font
+        ts.resizing = resize
         ts.grab = NSPoint(x: pt.x - a.bounds.minX, y: pt.y - a.bounds.minY)
+    }
+    /// Mouse down with the edit tool (or the select tool, for added things only). Returns whether something was hit.
+    private func beginEdit(_ page: PDFPage, _ pt: NSPoint, originals: Bool) -> Bool {
+        ts.resizing = false
+        if let a = ts.selected, a.page === page {
+            let kind = a.type ?? ""
+            if kind != "Text", kind != "Ink", onHandle(a.bounds, pt) { startMove(a, pt, resize: true); return true }
+            if a.bounds.insetBy(dx: -4, dy: -4).contains(pt) { startMove(a, pt, resize: false); return true }
+        }
+        if let hit = page.annotations.reversed().first(where: { (originals ? editable($0) : isAdded($0)) && $0.bounds.insetBy(dx: -4, dy: -4).contains(pt) }) {
+            selectObject(hit)
+            startMove(hit, pt, resize: false)
+            return true
+        }
+        guard originals else {
+            if ts.selected != nil { selectObject(nil) }
+            return false
+        }
+        if let b = ts.box, ts.boxPage === page, onHandle(b, pt), let img = lift(page, b) {   // resize a piece of the page itself: it is lifted first
+            startMove(img, pt, resize: true)
+            return true
+        }
+        if let b = objectAt(page, pt) {   // a line of the page's own text: picked, nothing is changed yet
+            selectObject(nil)
+            ts.box = b; ts.boxPage = page; ts.boxDrag = true
+            ts.grab = NSPoint(x: pt.x - b.minX, y: pt.y - b.minY)
+            overlay.needsDisplay = true
+            return true
+        }
+        selectObject(nil)
+        return false
+    }
+    /// Lifts a piece of the page as one undo step together with the move or resize that follows.
+    private func lift(_ page: PDFPage, _ b: NSRect) -> PDFAnnotation? {
+        undo?.beginUndoGrouping()
+        ts.liftGroup = true
+        guard let img = liftRegion(on: page, rect: b.insetBy(dx: -1, dy: -1)) else { undo?.endUndoGrouping(); ts.liftGroup = false; return nil }
+        return img
     }
     private func dragEdit(_ pt: NSPoint) {
         guard ts.moved else { return }
-        guard let a = ts.selected else {   // dragging on the page itself: a box around the area to lift
-            if let page = ts.page { showTemp(rectAnnotation(ts.start, pt, redact: false), on: page) }
-            return
+        if ts.boxDrag, let b = ts.box, let page = ts.boxPage {   // dragging page content away: it becomes a picture that follows the mouse
+            let grab = ts.grab
+            ts.boxDrag = false
+            guard let img = lift(page, b) else { return }
+            startMove(img, pt, resize: false)
+            ts.grab = NSPoint(x: grab.x + 1, y: grab.y + 1)
         }
+        guard let a = ts.selected else { return }
         let o = ts.oldBounds
-        if ts.resizing {
-            let w = max(12, pt.x - o.minX), bottom = min(o.maxY - 12, pt.y)
-            a.bounds = NSRect(x: o.minX, y: bottom, width: w, height: o.maxY - bottom)
+        if ts.resizing {   // always in proportion, anchored at the top left
+            let k = max(0.05, (pt.x - o.minX) / max(1, o.width))
+            let w = o.width * k, h = o.height * k
+            a.bounds = NSRect(x: o.minX, y: o.maxY - h, width: w, height: h)
+            if a.type == "FreeText", let f = ts.oldFont { a.font = NSFont(descriptor: f.fontDescriptor, size: f.pointSize * k) }
         } else {
             a.bounds = NSRect(x: pt.x - ts.grab.x, y: pt.y - ts.grab.y, width: o.width, height: o.height)
         }
-        ts.frame?.bounds = a.bounds.insetBy(dx: -3, dy: -3)
+        overlay.needsDisplay = true
     }
-    private func endEdit(_ page: PDFPage, _ pt: NSPoint, clicks: Int) {
+    private func endEdit(_ page: PDFPage, _ pt: NSPoint, clicks: Int, oneLine: Bool) {
+        ts.boxDrag = false
         if let a = ts.selected {
             if ts.moved, a.bounds != ts.oldBounds {
-                let old = ts.oldBounds
-                undo?.registerUndo(withTarget: self) { me in me.setBounds(a, old) }
-                undo?.setActionName(L("Move", "ย้าย"))
+                let old = ts.oldBounds, font = ts.oldFont
+                undo?.registerUndo(withTarget: self) { me in me.setBounds(a, old, font) }
+                undo?.setActionName(ts.resizing ? L("Resize", "ปรับขนาด") : L("Move", "ย้าย"))
                 tab?.doc.updateChangeCount(.changeDone)
-            } else if clicks >= 2, a.type == "FreeText" {
-                DispatchQueue.main.async { [weak self] in self?.editTextBox(a) }
+            } else if clicks >= 2, Self.isOwnText(a) {
+                DispatchQueue.main.async { [weak self] in self?.editAddedText(a) }
             }
-        } else if !ts.moved {
-            DispatchQueue.main.async { [weak self] in self?.editExistingText(on: page, at: pt) }
-        } else {
-            let r = rectAnnotation(ts.start, pt, redact: false).bounds
-            if r.width > 8, r.height > 8 { liftRegion(on: page, rect: r) }
+        } else if ts.box != nil, clicks >= 2, !ts.moved {
+            DispatchQueue.main.async { [weak self] in self?.editExistingText(on: page, at: pt, oneLine: oneLine) }
         }
+        if ts.liftGroup { undo?.endUndoGrouping(); ts.liftGroup = false }
+        overlay.needsDisplay = true
     }
-    /// Turns an area of the page (a picture, a logo, a block of text) into a picture that can be moved, resized or
-    /// deleted. The original place is covered in white; the page content itself is not rewritten.
-    @discardableResult func liftRegion(on page: PDFPage, rect r: NSRect) -> PDFAnnotation? {
-        selectObject(nil)
-        guard let (cg, box, s) = Self.pageBitmap(page) else { return nil }
-        let px = CGRect(x: (r.minX - box.minX) * s, y: (box.maxY - r.maxY) * s, width: r.width * s, height: r.height * s).integral
-        guard let part = cg.cropping(to: px) else { return nil }
+    /// Delete: an added object goes away; a piece of the page itself is covered in the colour around it. Both can be undone.
+    @discardableResult func deleteSelected() -> Bool {
+        if let a = ts.selected, let page = a.page {
+            selectObject(nil)
+            remove(a, from: page, name: L("Delete", "ลบ"))
+            return true
+        }
+        if let b = ts.box, let page = ts.boxPage {
+            selectObject(nil)
+            add(coverAnnotation(b.insetBy(dx: -1, dy: -1), on: page), to: page, name: L("Delete", "ลบ"))
+            tab?.doc.updateChangeCount(.changeDone)
+            overlay.needsDisplay = true
+            return true
+        }
+        return false
+    }
+    /// A rectangle in the colour of the paper around it, painted into the page on save.
+    func coverAnnotation(_ r: NSRect, on page: PDFPage, bitmap: (CGImage, NSRect, CGFloat)? = nil) -> PDFAnnotation {
         let cover = PDFAnnotation(bounds: r, forType: .square, withProperties: nil)
-        cover.color = .white; cover.interiorColor = .white
+        let color = Self.paperColor(around: r, bitmap: bitmap ?? Self.pageBitmap(page))
+        cover.color = color; cover.interiorColor = color
         let none = PDFBorder(); none.lineWidth = 0
         cover.border = none
-        cover.setValue(Self.coverMark, forAnnotationKey: .name)   // painted into the page on save
+        cover.setValue(Self.coverMark, forAnnotationKey: .name)
+        return cover
+    }
+    /// The colour just outside the corners of an area: the background a cover has to match. White when it cannot be read.
+    static func paperColor(around r: NSRect, bitmap: (CGImage, NSRect, CGFloat)?) -> NSColor {
+        guard let (cg, box, s) = bitmap else { return .white }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        var votes: [String: (NSColor, Int)] = [:]
+        for (x, y) in [(r.minX - 1.5, r.maxY + 1.5), (r.maxX + 1.5, r.maxY + 1.5), (r.minX - 1.5, r.minY - 1.5), (r.maxX + 1.5, r.minY - 1.5), (r.midX, r.maxY + 1.5), (r.midX, r.minY - 1.5)] {
+            let px = Int((x - box.minX) * s), py = Int((box.maxY - y) * s)
+            guard px >= 0, py >= 0, px < rep.pixelsWide, py < rep.pixelsHigh, let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
+            let key = "\(Int(c.redComponent * 255) / 4)-\(Int(c.greenComponent * 255) / 4)-\(Int(c.blueComponent * 255) / 4)"
+            votes[key] = (c, (votes[key]?.1 ?? 0) + 1)
+        }
+        return votes.values.max { $0.1 < $1.1 }?.0.withAlphaComponent(1) ?? .white
+    }
+    /// Turns an area of the page (a line of text, a picture, a logo) into a picture that can be moved, resized or
+    /// deleted. The original place is covered in the colour of the paper; the page content itself is not rewritten.
+    @discardableResult func liftRegion(on page: PDFPage, rect r: NSRect) -> PDFAnnotation? {
+        selectObject(nil)
+        guard let bitmap = Self.pageBitmap(page) else { return nil }
+        let (cg, box, s) = bitmap
+        let px = CGRect(x: (r.minX - box.minX) * s, y: (box.maxY - r.maxY) * s, width: r.width * s, height: r.height * s).integral
+        guard let part = cg.cropping(to: px) else { return nil }
+        let cover = coverAnnotation(r, on: page, bitmap: bitmap)
         let img = ImageAnnot(image: NSImage(cgImage: part, size: r.size), bounds: r)
         undo?.beginUndoGrouping()
-        add(cover, to: page, name: L("Lift Area", "ยกบริเวณเป็นรูป"))
-        add(img, to: page, name: L("Lift Area", "ยกบริเวณเป็นรูป"))
+        add(cover, to: page, name: L("Move", "ย้าย"))
+        add(img, to: page, name: L("Move", "ย้าย"))
         undo?.endUndoGrouping()
+        tab?.doc.updateChangeCount(.changeDone)
         selectObject(img)
         return img
     }
     /// The lines around a point that belong to one paragraph: same height, close together, similar left edge.
-    func paragraph(on page: PDFPage, at pt: NSPoint) -> (text: String, bounds: NSRect, first: PDFSelection, lines: Int)? {
+    func paragraph(on page: PDFPage, at pt: NSPoint, oneLine: Bool = false) -> (text: String, bounds: NSRect, first: PDFSelection, lines: Int)? {
         guard let line = page.selectionForLine(at: pt), !(line.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let b0 = line.bounds(for: page)
         guard b0.insetBy(dx: -2, dy: -2).contains(pt) else { return nil }
         let h = b0.height
         var lines: [(NSRect, String)] = [(b0, (line.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines))]   // top to bottom
-        for dir in [1, -1] {
+        for dir in oneLine ? [] : [1, -1] {
             var cur = b0
             for _ in 0..<60 {
                 let probe = NSPoint(x: cur.minX + min(cur.width / 2, h), y: dir > 0 ? cur.maxY + h * 0.7 : cur.minY - h * 0.7)
@@ -416,11 +542,12 @@ extension ViewerWindowController {
         }
         return (text, lines.dropFirst().reduce(lines[0].0) { $0.union($1.0) }, line, lines.count)
     }
-    private func setBounds(_ a: PDFAnnotation, _ r: NSRect) {
-        let now = a.bounds
+    private func setBounds(_ a: PDFAnnotation, _ r: NSRect, _ font: NSFont? = nil) {
+        let now = a.bounds, nowFont = a.font
         a.bounds = r
-        if ts.selected === a { ts.frame?.bounds = r.insetBy(dx: -3, dy: -3) }
-        undo?.registerUndo(withTarget: self) { me in me.setBounds(a, now) }
+        if a.type == "FreeText", let font { a.font = font }
+        overlay.needsDisplay = true
+        undo?.registerUndo(withTarget: self) { me in me.setBounds(a, now, nowFont) }
     }
 
     // MARK: text
@@ -434,12 +561,12 @@ extension ViewerWindowController {
         a.contents = s.text
         a.font = font
         a.fontColor = s.color
-        a.alignment = [NSTextAlignment.left, .center, .right][max(0, min(2, s.align))]
+        a.alignment = [NSTextAlignment.left, .center, .right, .justified][max(0, min(3, s.align))]
         a.color = background
         a.setValue(Self.textMark, forAnnotationKey: .name)   // marks the box as text to write into the page on save
         return a
     }
-    private func style(of a: PDFAnnotation) -> TextStyle {
+    func style(of a: PDFAnnotation) -> TextStyle {
         var s = TextStyle()
         s.text = a.contents ?? ""
         if let f = a.font {
@@ -449,37 +576,21 @@ extension ViewerWindowController {
             s.bold = t.contains(.boldFontMask); s.italic = t.contains(.italicFontMask)
         }
         s.color = a.fontColor ?? .black
-        s.align = a.alignment == .center ? 1 : (a.alignment == .right ? 2 : 0)
+        s.align = a.alignment == .center ? 1 : (a.alignment == .right ? 2 : (a.alignment == .justified ? 3 : 0))
         return s
     }
-    private func place(_ tool: Int, on page: PDFPage, at pt: NSPoint) {
-        if tool == 4 {
-            guard let text = promptText(L("Add Note", "เพิ่มโน้ต"), L("The note is saved as a PDF comment with your name and the date.", "โน้ตจะถูกบันทึกเป็น comment ของ PDF พร้อมชื่อและวันที่ของคุณ")), !text.isEmpty else { return }
-            addNote(text: text, at: (page, pt))
-        } else {
-            guard let s = textDialog(L("Add Text", "เพิ่มข้อความ"), lastTextStyle) else { return }
-            lastTextStyle = s; lastTextStyle.text = ""
-            let a = textAnnotation(s, topLeft: pt)
-            ts.texts.append(a)
-            add(a, to: page, name: L("Add Text", "เพิ่มข้อความ"))
-            armedTool = 9; selectObject(a); refreshChrome()   // ready to be moved or resized
-        }
+    /// Double click on text typed with the app: the typing box opens again with the same text and settings.
+    private func editAddedText(_ a: PDFAnnotation) {
+        guard let page = a.page else { return }
+        let s = style(of: a)
+        let oneLineHeight = s.font.ascender - s.font.descender + s.font.leading
+        let wrapped = !s.text.contains("\n") && a.bounds.height > oneLineHeight * 1.9
+        beginTyping(on: page, topLeft: NSPoint(x: a.bounds.minX, y: a.bounds.maxY), style: s, wrap: wrapped ? a.bounds.width : nil, replacing: a)
     }
-    private func editTextBox(_ a: PDFAnnotation) {
-        guard let page = a.page, let s = textDialog(L("Edit Text", "แก้ไขข้อความ"), style(of: a)) else { return }
-        let n = textAnnotation(s, topLeft: NSPoint(x: a.bounds.minX, y: a.bounds.maxY), background: a.color)
-        ts.texts.append(n)
-        selectObject(nil)
-        undo?.beginUndoGrouping()
-        remove(a, from: page, name: L("Edit Text", "แก้ไขข้อความ"))
-        add(n, to: page, name: L("Edit Text", "แก้ไขข้อความ"))
-        undo?.endUndoGrouping()
-        selectObject(n)
-    }
-    /// Changes a line of the page's own text: the old line is covered and the new text is put in its place.
-    /// (The original page content is never rewritten, the same rule as in the Windows app.)
-    private func editExistingText(on page: PDFPage, at pt: NSPoint) {
-        guard let para = paragraph(on: page, at: pt) else { return }
+    /// Double click on the page's own text: the whole paragraph (one line with Option held) opens in the typing box with the font,
+    /// size and colour it has. The old text is covered only when the typing is finished; Esc leaves the page as it was.
+    func editExistingText(on page: PDFPage, at pt: NSPoint, oneLine: Bool = false) {
+        guard let para = paragraph(on: page, at: pt, oneLine: oneLine) else { return }
         let line = para.first, b = para.bounds
         var s = TextStyle()
         s.text = para.text
@@ -493,12 +604,20 @@ extension ViewerWindowController {
             }
             if let c = at.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor { s.color = c.usingColorSpace(.sRGB) ?? .black }
         }
-        guard let out = textDialog(L("Edit Text", "แก้ไขข้อความ"), s) else { return }
-        replaceLine(on: page, bounds: b, with: out, wrap: para.lines > 1)
+        // The font of the file is often not on this Mac, and the one that stands in for it runs wider or narrower at the same
+        // point size. The size is therefore set so that the clicked line comes out as wide as it is on the page (the Windows
+        // app measures the ink of the glyphs for the same reason): the text then wraps where it did before.
+        let sample = (line.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = (sample as NSString).size(withAttributes: [.font: s.font]).width
+        let target = line.bounds(for: page).width
+        if now > 1, target > 1, sample.count >= 4 { s.size = max(5, (s.size * min(1.6, max(0.5, target / now)) * 2).rounded() / 2) }
+        selectObject(nil)
+        beginTyping(on: page, topLeft: NSPoint(x: b.minX - 2, y: b.maxY + 2), style: s, wrap: para.lines > 1 ? b.width + 4 : nil, coverBounds: b,
+                    cover: Self.paperColor(around: b, bitmap: Self.pageBitmap(page)))
     }
     /// Covers the given area of the page text and writes the new text there. A paragraph is wrapped to the old width.
-    @discardableResult func replaceLine(on page: PDFPage, bounds b: NSRect, with s: TextStyle, wrap: Bool = false) -> PDFAnnotation {
-        let a = textAnnotation(s, topLeft: NSPoint(x: b.minX - 2, y: b.maxY + 2), background: .white, minSize: NSSize(width: b.width + 4, height: b.height + 4), wrapWidth: wrap ? b.width + 4 : nil)
+    @discardableResult func replaceLine(on page: PDFPage, bounds b: NSRect, with s: TextStyle, wrap: Bool = false, cover: NSColor = .white) -> PDFAnnotation {
+        let a = textAnnotation(s, topLeft: NSPoint(x: b.minX - 2, y: b.maxY + 2), background: cover, minSize: NSSize(width: b.width + 4, height: b.height + 4), wrapWidth: wrap ? b.width + 4 : nil)
         ts.texts.append(a)
         add(a, to: page, name: L("Edit Text", "แก้ไขข้อความ"))
         if armedTool == 9 { selectObject(a) }
@@ -514,10 +633,19 @@ extension ViewerWindowController {
         add(a, to: page, name: ts.imageName)
         return a
     }
+    /// A picture, stamp or signature goes straight to the middle of the visible page, selected and ready to be dragged into
+    /// place, and the select tool takes over (the same as on Windows). A width of 0 means 40% of the page width.
     func armImage(_ img: NSImage, width: CGFloat, name: String) {
-        ts.image = img; ts.imageWidth = width; ts.imageName = name
-        selectObject(nil)
-        armedTool = 10
+        guard let page = pdfView.currentPage else { return }
+        endTyping(commit: true)
+        let box = page.bounds(for: .cropBox)
+        var c = pdfView.convert(NSPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY), to: page)
+        if !box.contains(c) { c = NSPoint(x: box.midX, y: box.midY) }
+        ts.image = img; ts.imageWidth = width > 0 ? width : box.width * 0.4; ts.imageName = name
+        armedTool = 0
+        let a = placeImage(on: page, at: c)
+        tab?.doc.updateChangeCount(.changeDone)
+        selectObject(a)
         refreshChrome()
     }
     @objc func insertImage(_ sender: Any?) {
@@ -525,7 +653,7 @@ extension ViewerWindowController {
         p.allowedContentTypes = [.png, .jpeg, .tiff, .bmp, .gif, .heic]
         p.message = L("Choose a picture to put on the page", "เลือกรูปภาพที่จะวางบนหน้า")
         guard p.runModal() == .OK, let url = p.url, let img = NSImage(contentsOf: url) else { return }
-        armImage(img, width: 220, name: L("Insert Image", "แทรกรูปภาพ"))
+        armImage(img, width: 0, name: L("Insert Image", "แทรกรูปภาพ"))
     }
     @objc func showStampMenu(_ sender: Any?) {
         let m = NSMenu()
@@ -632,19 +760,20 @@ extension ViewerWindowController {
         let mine = ts.redacts.filter { $0.0.document === doc && $0.1.page != nil }
         var pages: [PDFPage] = []
         for (p, _) in mine where !pages.contains(where: { $0 === p }) { pages.append(p) }
-        var swaps: [(Int, PDFPage)] = []
+        var swaps: [(Int, PDFPage)] = [], layers: [Int: Data] = [:]
         for page in pages {
             let marks = mine.filter { $0.0 === page }
             for (_, m) in marks { page.removeAnnotation(m) }
             let rects = marks.map { $0.1.bounds }, lines = Self.linesOutside(page, rects), origin = page.bounds(for: .mediaBox).origin
             if let raster = Self.rasterized(page, black: rects) {
-                // The text outside the black boxes is put back as invisible text, so the page can still be searched.
-                let np = lines.isEmpty ? raster : (Self.baked(raster, raw: { Self.drawInvisible(lines, offset: origin) }, draw: { _ in }) ?? raster)
-                swaps.append((doc.index(for: page), np))
+                // The text outside the black boxes is put back as an invisible text layer, so the page can still be searched.
+                let index = doc.index(for: page)
+                if !lines.isEmpty { layers[index] = Self.textLayer(lines, box: raster.bounds(for: .mediaBox), offset: origin) }
+                swaps.append((index, raster))
             }
         }
         ts.redacts.removeAll { $0.0.document === doc || $0.0.document == nil }
-        if !replacePages(swaps, name: L("Redact", "ปกปิดข้อมูล")) { swapPages(swaps, name: L("Redact", "ปกปิดข้อมูล")) }
+        if !replacePages(swaps, layers: layers, name: L("Redact", "ปกปิดข้อมูล")) { swapPages(swaps, name: L("Redact", "ปกปิดข้อมูล")) }
         disarm()
     }
     /// The page as a picture at 200 dpi with black boxes painted over the given areas.

@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         Fonts.register()
+        // The icon is read from the bundle itself: the system's icon cache can hand back a blank placeholder after a rebuild.
+        if let u = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"), let img = NSImage(contentsOf: u) { NSApp.applicationIconImage = img }
         if let saved = UserDefaults.standard.string(forKey: "theme") { NSApp.appearance = NSAppearance(named: saved == "dark" ? .darkAqua : .aqua) }
         NSApp.mainMenu = MainMenu.build()
         let main = ViewerWindowController.shared   // the one window: documents open in it as tabs
@@ -38,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let p = shotPath {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + 1.5) { Self.saveShot(to: p) }
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + 3) { exit(0) }   // a test run must never stay open
-            DispatchQueue.global().asyncAfter(deadline: .now() + wait + 12) { exit(0) }   // not even when a dialog blocks the main thread
+            DispatchQueue.global().asyncAfter(deadline: .now() + wait + (steps.contains { $0.hasPrefix("appconv") || $0.hasPrefix("osa") || $0.hasPrefix("officetab") } ? 120 : 12)) { exit(0) }   // not even when a dialog blocks the main thread
         }
     }
 
@@ -71,6 +73,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 img.draw(in: flip(r))
             }
             NSGraphicsContext.restoreGraphicsState()
+            // The edit frames, the selection and the typing box live in a layer over the page: drawn again on top of the pages.
+            let over = wc.overlay
+            if !over.isHidden, let orep = over.bitmapImageRepForCachingDisplay(in: over.bounds) {
+                over.cacheDisplay(in: over.bounds, to: orep)
+                orep.draw(in: flip(over.frame), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+            }
             // The floating tool strip lies over the page, so it is drawn again on top.
             let strip = wc.strip
             if let srep = strip.bitmapImageRepForCachingDisplay(in: strip.bounds) {
@@ -105,6 +113,7 @@ enum MainMenu {
             .separator(),
             item(L("Preferences…", "การตั้งค่า…"), #selector(ViewerWindowController.showPreferences(_:)), ","),
             item(L("Save as W-PDF in Print Dialogs", "Save as W-PDF ในหน้าต่างพิมพ์"), #selector(ViewerWindowController.togglePrintService(_:))),
+            item(L("W-PDF Tab in Word, Excel and PowerPoint", "แท็บ W-PDF ใน Word, Excel และ PowerPoint"), #selector(ViewerWindowController.toggleOfficeTab(_:))),
             .separator(),
             item(L("Hide \(name)", "ซ่อน \(name)"), #selector(NSApplication.hide(_:)), "h"),
             item(L("Hide Others", "ซ่อนแอปอื่น"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
