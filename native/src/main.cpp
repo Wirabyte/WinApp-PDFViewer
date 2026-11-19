@@ -6,6 +6,7 @@
 #include "fpdf_annot.h"
 #include "fpdf_doc.h"
 #include "fpdf_transformpage.h"
+#include "fpdf_ppo.h"
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -397,9 +398,25 @@ static RECT DevRect(int i, double l, double b, double r, double t) {
   POINT p1 = PageToDev(i, l, b), p2 = PageToDev(i, r, t);
   return RECT{min(p1.x, p2.x), min(p1.y, p2.y), max(p1.x, p2.x), max(p1.y, p2.y)};
 }
+/** ชิ้นเนื้อหาที่ถูกยกขึ้นมาแบบเวกเตอร์ (VectorCopy): กรอบของชิ้นในพิกัดของตัวมันเอง
+ *  PDFium รายงานกรอบของวัตถุแบบ form เป็นกรอบของเนื้อหาทั้งหน้าที่อยู่ข้างใน จึงต้องคำนวณเองจากกรอบตัดนี้ */
+static std::map<FPDF_PAGEOBJECT, FS_RECTF> g_liftBox;
+static bool ObjBounds(FPDF_PAGEOBJECT o, float* l, float* b, float* r, float* t) {
+  auto it = g_liftBox.find(o);
+  if (it == g_liftBox.end()) return FPDFPageObj_GetBounds(o, l, b, r, t);
+  FS_MATRIX m{1, 0, 0, 1, 0, 0};
+  FPDFPageObj_GetMatrix(o, &m);
+  const FS_RECTF& s = it->second;
+  const float xs[4] = {s.left, s.right, s.left, s.right}, ys[4] = {s.bottom, s.bottom, s.top, s.top};
+  for (int i = 0; i < 4; i++) {
+    float x = m.a * xs[i] + m.c * ys[i] + m.e, y = m.b * xs[i] + m.d * ys[i] + m.f;
+    if (!i) { *l = *r = x; *b = *t = y; } else { *l = min(*l, x); *r = max(*r, x); *b = min(*b, y); *t = max(*t, y); }
+  }
+  return true;
+}
 static RECT ObjRect(const Added& a) {
   float l = 0, b = 0, r = 0, t = 0;
-  FPDFPageObj_GetBounds(a.obj, &l, &b, &r, &t);
+  ObjBounds(a.obj, &l, &b, &r, &t);
   return DevRect(a.page, l, b, r, t);
 }
 
@@ -1974,7 +1991,12 @@ static std::vector<TextLine> BreakLines(HDC dc, const std::wstring& text, int ma
 // จึงใช้วิธี: ปิดทับของเดิมด้วยสีพื้นหลัง แล้ววางสำเนาที่หน้าตาเหมือนเดิมเป็นวัตถุใหม่ ซึ่งย้าย ย่อขยาย ลบ และเลิกทำได้ตามปกติ
 /** ถ่ายสำเนาบริเวณกล่องจากหน้าจริงที่ความละเอียด 4 เท่า (288 dpi) เป็นวัตถุรูปภาพวางตรงตำแหน่งเดิม. bg = สีพื้นหลังที่มุมกล่อง */
 static FPDF_PAGEOBJECT RasterCopy(int page, const ObjBox& box, COLORREF* bg) {
-  const double K = 4, pad = 0.8;
+  // ข้อความ: 600 dpi เพื่อให้ยังคมเมื่อซูมบนจอความละเอียดสูง (เดิม 288 dpi เห็นเป็นเม็ดเมื่อซูมเกินราว 200%); รูปภาพ: 288 dpi พอ
+  // ชิ้นใหญ่มากจะลดความละเอียดลงให้ไม่เกินประมาณ 24 ล้านพิกเซล
+  const double pad = 0.8;
+  double K = box.type == FPDF_PAGEOBJ_TEXT ? 600.0 / 72.0 : 4.0;
+  double area = ((double)(box.r - box.l) + 2 * pad) * ((double)(box.t - box.b) + 2 * pad);
+  if (area > 1) K = min(K, sqrt(24000000.0 / area));
   double pwpt, phpt; A.pdf.PageSize(page, pwpt, phpt);
   FPDF_PAGE p = A.pdf.Page(page);
   int W = (int)(pwpt * K), H = (int)(phpt * K), x0, y0, x1, y1;
@@ -1999,6 +2021,42 @@ static FPDF_PAGEOBJECT RasterCopy(int page, const ObjBox& box, COLORREF* bg) {
   if (box.type == FPDF_PAGEOBJ_TEXT) FPDFPageObj_SetBlendMode(img, "Multiply");   // พื้นขาวของสำเนาข้อความจะไม่บังสิ่งที่อยู่ข้างใต้
   return img;
 }
+/** สำเนาแบบเวกเตอร์ของบริเวณหนึ่งบนหน้า: เนื้อหาของหน้านั้นเองในรูป form XObject ที่ตัดกรอบเหลือเฉพาะบริเวณนี้
+ *  ตัวอักษรยังเป็นตัวอักษร เส้นยังเป็นเส้น จึงคมเท่าต้นฉบับทุกระดับการซูมและตอนพิมพ์ (ต่างจาก RasterCopy ที่เป็นภาพ)
+ *  ทำผ่านเอกสารชั่วคราว: นำหน้าเข้าไป ตั้งกรอบหน้าเป็นบริเวณที่ต้องการ แล้วให้ PDFium สร้าง XObject จากหน้านั้น
+ *  ของเดิมบนหน้าไม่ถูกแตะต้องเลย คืน nullptr เมื่อทำไม่ได้ (ผู้เรียกจะใช้สำเนาแบบภาพแทน) */
+static FPDF_PAGEOBJECT VectorCopy(int page, const ObjBox& box) {
+  FPDF_PAGE src = A.pdf.Page(page);
+  if (!src || FPDFPage_GetRotation(src) != 0) return nullptr;
+  const float pad = 0.8f;
+  FPDF_DOCUMENT tmp = FPDF_CreateNewDocument();
+  if (!tmp) return nullptr;
+  FPDF_PAGEOBJECT obj = nullptr;
+  int idx = page;
+  if (FPDF_ImportPagesByIndex(tmp, A.pdf.doc, &idx, 1, 0)) {
+    if (FPDF_PAGE tp = FPDF_LoadPage(tmp, 0)) {
+      float l = box.l - pad, b = box.b - pad, r = box.r + pad, t = box.t + pad;
+      FPDFPage_SetMediaBox(tp, l, b, r, t);
+      FPDFPage_SetCropBox(tp, l, b, r, t);
+      FPDF_ClosePage(tp);
+      if (FPDF_XOBJECT xo = FPDF_NewXObjectFromPage(A.pdf.doc, tmp, 0)) {
+        obj = FPDF_NewFormObjectFromXObject(xo);
+        FPDF_CloseXObject(xo);
+        // PDFium เลื่อนเนื้อหาของ XObject ให้มุมซ้ายล่างของกรอบไปอยู่ที่จุดกำเนิด (ใส่ /Matrix ให้) ชิ้นนี้จึงกินพื้นที่ 0,0 ถึง กว้าง,สูง
+        // ในพิกัดของตัวเอง แล้วเลื่อนกลับไปวางทับตำแหน่งเดิมบนหน้า
+        if (obj) {
+          g_liftBox[obj] = FS_RECTF{0, t - b, r - l, 0};
+          FPDFPageObj_Transform(obj, 1, 0, 0, 1, l, b);
+          // XObject นี้มีเนื้อหาของทั้งหน้าอยู่ข้างใน (มองเห็นเฉพาะในกรอบ) การค้นหาจึงจะเจอข้อความของส่วนที่มองไม่เห็นซ้ำอีกชุด
+          // ครอบด้วย ActualText ว่าง เพื่อบอกโปรแกรมอ่านว่าชิ้นนี้ไม่มีข้อความให้ค้น (ข้อความจริงยังอยู่ที่ตำแหน่งเดิมใต้แผ่นปิด)
+          if (FPDF_PAGEOBJECTMARK mk = FPDFPageObj_AddMark(obj, "Span")) FPDFPageObjMark_SetStringParam(A.pdf.doc, obj, mk, "ActualText", "");
+        }
+      }
+    }
+  }
+  FPDF_CloseDocument(tmp);
+  return obj;
+}
 static FPDF_PAGEOBJECT CoverRect(const ObjBox& box, COLORREF bg) {
   FPDF_PAGEOBJECT r = FPDFPageObj_CreateNewRect(box.l - 0.4f, box.b - 0.4f, box.r - box.l + 0.8f, box.t - box.b + 0.8f);
   FPDFPageObj_SetFillColor(r, GetRValue(bg), GetGValue(bg), GetBValue(bg), 255);
@@ -2009,8 +2067,9 @@ static void PageChanged(int page);
 /** ยกวัตถุเดิมของ PDF ขึ้นมาเป็นวัตถุที่ย้ายได้: ปิดทับของเดิม + วางสำเนาตรงที่เดิม. คืนดัชนีของสำเนาใน A.added (-1 = ไม่สำเร็จ) */
 static int LiftBox(int page, const ObjBox& box) {
   COLORREF bg = RGB(255, 255, 255);
-  FPDF_PAGEOBJECT img = RasterCopy(page, box, &bg);
+  FPDF_PAGEOBJECT img = RasterCopy(page, box, &bg);   // ให้สีพื้นหลังสำหรับแผ่นปิด และเป็นทางสำรอง
   if (!img) return -1;
+  if (FPDF_PAGEOBJECT vec = VectorCopy(page, box)) { FPDFPageObj_Destroy(img); img = vec; }   // ปกติใช้สำเนาแบบเวกเตอร์
   BeginAction();
   A.liftSeq = A.holdSeq;
   AddObj(page, CoverRect(box, bg), A.nextGroup++);
@@ -2399,6 +2458,81 @@ static std::vector<const ObjBox*> ParagraphOf(int page, const ObjBox& box) {
   return lines;
 }
 /** ดับเบิลคลิกข้อความเดิมของ PDF: แก้ทั้งย่อหน้าแบบข้อความไหลต่อกัน (กด Alt ค้างเพื่อแก้เฉพาะบรรทัดที่คลิก) */
+/** ชื่อตระกูลฟอนต์ (name ID 1) ที่เขียนอยู่ในไฟล์ฟอนต์ TrueType/OpenType */
+static std::wstring FontFamilyFromData(const std::vector<uint8_t>& d) {
+  auto u16 = [&](size_t o) { return o + 2 <= d.size() ? (unsigned)(d[o] << 8 | d[o + 1]) : 0u; };
+  auto u32 = [&](size_t o) { return o + 4 <= d.size() ? ((unsigned)d[o] << 24 | (unsigned)d[o + 1] << 16 | (unsigned)d[o + 2] << 8 | d[o + 3]) : 0u; };
+  if (d.size() < 12) return L"";
+  unsigned tag = u32(0);
+  if (tag != 0x00010000 && tag != 0x4F54544F && tag != 0x74727565) return L"";   // TrueType, 'OTTO', 'true'
+  unsigned n = u16(4);
+  for (unsigned i = 0; i < n; i++) {
+    size_t rec = 12 + (size_t)i * 16;
+    if (u32(rec) != 0x6E616D65) continue;   // ตาราง 'name'
+    size_t off = u32(rec + 8), len = u32(rec + 12);
+    if (off + len > d.size() || len < 6) return L"";
+    unsigned cnt = u16(off + 2), strs = u16(off + 4);
+    std::wstring mac;
+    for (unsigned k = 0; k < cnt; k++) {
+      size_t r = off + 6 + (size_t)k * 12;
+      unsigned plat = u16(r), id = u16(r + 6), l = u16(r + 8), o = u16(r + 10);
+      if (id != 1) continue;
+      size_t st = off + strs + o;
+      if (st + l > d.size()) continue;
+      if (plat == 3 || plat == 0) {   // ชื่อแบบ UTF-16BE
+        std::wstring w;
+        for (unsigned j = 0; j + 1 < l; j += 2) w += (wchar_t)(d[st + j] << 8 | d[st + j + 1]);
+        if (!w.empty()) return w;
+      } else if (plat == 1 && mac.empty()) {
+        for (unsigned j = 0; j < l; j++) mac += (wchar_t)d[st + j];
+      }
+    }
+    return mac;
+  }
+  return L"";
+}
+/** ฟอนต์ที่ฝังมาในไฟล์ PDF: โหลดเข้าโปรแกรมนี้ (ไม่ได้ติดตั้งลงเครื่อง) แล้วคืนชื่อฟอนต์ให้ใช้ได้เหมือนฟอนต์ทั่วไป
+ *  คืนค่าว่างเมื่อฟอนต์ไม่ได้ฝังมา อ่านชื่อไม่ได้ หรือแสดงตัวอักษรของข้อความนี้ได้ไม่ครบ
+ *  (ฟอนต์ใน PDF มักถูกตัดเหลือเฉพาะตัวอักษรที่เอกสารใช้ และบางไฟล์ไม่มีตารางตัวอักษรเลย) */
+static std::wstring LoadEmbeddedFont(FPDF_FONT pf, const std::string& key, const std::wstring& text) {
+  static std::map<std::string, std::wstring> loaded;
+  auto it = loaded.find(key);
+  if (it == loaded.end()) {
+    std::wstring face;
+    size_t n = 0;
+    if (FPDFFont_GetIsEmbedded(pf) == 1 && FPDFFont_GetFontData(pf, nullptr, 0, &n) && n > 512 && n < 64u * 1024 * 1024) {
+      std::vector<uint8_t> d(n);
+      size_t got = 0;
+      if (FPDFFont_GetFontData(pf, d.data(), n, &got) && got == n) {
+        face = FontFamilyFromData(d);
+        DWORD cnt = 0;
+        if (!face.empty() && (!AddFontMemResourceEx(d.data(), (DWORD)n, nullptr, &cnt) || !cnt)) face.clear();
+      }
+    }
+    it = loaded.emplace(key, face).first;
+  }
+  const std::wstring& face = it->second;
+  if (face.empty()) return L"";
+  bool ok = false;
+  HDC dc = GetDC(nullptr);
+  LOGFONTW lf{}; lf.lfHeight = -20; lf.lfCharSet = DEFAULT_CHARSET; lstrcpynW(lf.lfFaceName, face.c_str(), LF_FACESIZE);
+  if (HFONT f = CreateFontIndirectW(&lf)) {
+    HGDIOBJ old = SelectObject(dc, f);
+    wchar_t actual[LF_FACESIZE] = L"";
+    GetTextFaceW(dc, LF_FACESIZE, actual);
+    if (lstrcmpiW(actual, lf.lfFaceName) == 0 && !text.empty()) {   // ระบบไม่ได้แอบใช้ฟอนต์อื่นแทน
+      std::vector<WORD> gi(text.size(), 0);
+      int total = 0, shown = 0;
+      if (GetGlyphIndicesW(dc, text.c_str(), (int)text.size(), gi.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR)
+        for (size_t i = 0; i < text.size(); i++) if (text[i] > 32) { total++; if (gi[i] != 0xFFFF) shown++; }
+      ok = total > 0 && shown * 100 >= total * 97;
+    }
+    SelectObject(dc, old);
+    DeleteObject(f);
+  }
+  ReleaseDC(nullptr, dc);
+  return ok ? face : L"";
+}
 static void EditExistingText(int page, const ObjBox& hit) {
   std::vector<const ObjBox*> para = GetKeyState(VK_MENU) < 0 ? std::vector<const ObjBox*>{&hit} : ParagraphOf(page, hit);
   ObjBox box = *para[0], whole = *para[0];   // box = บรรทัดแรก ใช้เป็นหลักของฟอนต์ ขนาด และสี; whole = กรอบของทั้งย่อหน้า
@@ -2436,7 +2570,8 @@ static void EditExistingText(int page, const ObjBox& hit) {
   auto has = [&](const char* k) { return low.find(k) != std::string::npos; };
   bool bold = weight >= 600 || has("bold") || has("black") || has("heavy") || has("demi");
   bool italic = angle != 0 || has("italic") || has("oblique");
-  std::wstring face = MatchInstalledFont(name);
+  std::wstring face = _wgetenv(L"WPDF_NO_FONT_MATCH") ? L"" : MatchInstalledFont(name);   // ตัวแปรนี้ใช้ทดสอบทางฟอนต์ฝังบนเครื่องที่มีฟอนต์นั้นติดตั้งอยู่
+  if (face.empty() && pf) face = LoadEmbeddedFont(pf, fn, text);   // ไม่ได้ติดตั้งในเครื่อง: ใช้ฟอนต์ที่ฝังมาในไฟล์เอง เพื่อให้หน้าตาเหมือนเดิม
   if (!face.empty()) lstrcpynW(A.textFont.lfFaceName, face.c_str(), LF_FACESIZE);   // ไม่มีในเครื่อง: ใช้ฟอนต์ที่เลือกอยู่แทน
   A.textFont.lfWeight = bold ? FW_BOLD : FW_NORMAL; A.textFont.lfItalic = italic;
   // --- ขนาดและตำแหน่ง: วัดจากรูปร่างจริงของข้อความ เพื่อให้ข้อความใหม่สูงเท่าของเดิมแม้ต้องใช้ฟอนต์อื่นแทน
@@ -2466,7 +2601,7 @@ static void EditExistingText(int page, const ObjBox& hit) {
 /** ดับเบิลคลิกข้อความที่พิมพ์ด้วยโปรแกรมนี้: แก้ต่อด้วยฟอนต์ ขนาด และสีเดิม */
 static void EditAddedText(int idx) {
   Added a = A.added[idx];
-  float l = 0, b = 0, r = 0, tp = 0; FPDFPageObj_GetBounds(a.obj, &l, &b, &r, &tp);
+  float l = 0, b = 0, r = 0, tp = 0; ObjBounds(a.obj, &l, &b, &r, &tp);
   A.textFont = a.font; A.fontSize = a.size; A.textAlign = a.align;
   StartTextEdit(a.page, l - a.ox, tp - a.oy, a.text, a.group, false, a.wrap);
   A.te.color = a.color; A.te.pitch = a.pitch;
@@ -4987,7 +5122,7 @@ static void MenuApplyTheme(HMENU m) {
 static void MenuFree() { for (MItem* p : g_mitems) delete p; g_mitems.clear(); }
 
 // ---------- หน้าต่าง About (หน้าตาชุดเดียวกับตัวติดตั้ง) ----------
-static const wchar_t* APP_VERSION = L"1.5";
+static const wchar_t* APP_VERSION = L"1.6";
 /** ชื่อและรุ่นของ Windows ที่กำลังรันอยู่ เช่น "Windows 11 Pro 24H2 (build 26100), 64-bit" */
 static std::wstring WindowsName() {
   auto reg = [](const wchar_t* name) {

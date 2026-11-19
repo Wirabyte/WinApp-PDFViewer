@@ -16,7 +16,7 @@ enum { R_EXE64 = 101, R_PDFIUM64, R_EXE32, R_PDFIUM32, R_ADDIN64, R_ADDIN32, R_U
 enum { ID_BACK = 10, ID_NEXT, ID_CANCEL, ID_DIR = 100, ID_BROWSE, ID_LANG, ID_DESKTOP, ID_START, ID_DEFAULT, ID_ADDIN, ID_CTX, ID_RUN, ID_PROGRESS, ID_TERMS, ID_ACCEPT, ID_DECLINE };
 enum { P_WELCOME, P_LICENSE, P_FOLDER, P_OPTIONS, P_INSTALL, P_FINISH };
 static const wchar_t* APP = L"W-PDFViewer";
-static const wchar_t* VERSION = L"1.5";
+static const wchar_t* VERSION = L"1.6";
 static const wchar_t* UNINST_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\W-PDFViewer";
 
 static HINSTANCE g_inst;
