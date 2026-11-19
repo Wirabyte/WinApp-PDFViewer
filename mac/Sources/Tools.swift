@@ -258,7 +258,7 @@ extension ViewerWindowController {
     /// Opens a new untitled document made from the given files, in the given order.
     static func combine(_ urls: [URL]) {
         if let made = combineRaw(urls) { openNew(made, name: L("Combined", "ไฟล์ที่รวมแล้ว")); return }   // keeps the text searchable
-        let pages = urls.flatMap { pages(from: $0) }
+        let pages = urls.flatMap { Self.pages(from: $0) }
         guard !pages.isEmpty else { return }
         let d = PDFDocument()
         for (i, p) in pages.enumerated() { d.insert(p, at: i) }
