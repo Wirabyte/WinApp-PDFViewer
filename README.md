@@ -268,7 +268,7 @@ See the argument parsing in `wWinMain` for the full list.
 <summary><b>Releasing a new version</b></summary>
 
 Bump the version in four places together: `APP_VERSION` in `main.cpp`, `VERSION` in `setup.cpp` and both version strings in `mac/Info.plist`.
-Then push a tag (`git tag v1.6`, `git push origin v1.6`) or open **Actions > Build > Run workflow** and enter the same version.
+Then open **Actions > Build > Run workflow** on `main` and enter the same version (for example `1.6`). A release is made only by this manual run.
 The workflow checks the version, builds `W-PDFViewer-Setup.exe`, the portable `W-PDFViewer-x64.zip` and `W-PDFViewer-x86.zip` and the
 Mac disk image `W-PDFViewer-macOS.dmg`, and publishes them as release `v1.6` with a download table and generated notes. Every pull request and push to `main` runs the same build
 without releasing; its files are under the run's **Artifacts**.
