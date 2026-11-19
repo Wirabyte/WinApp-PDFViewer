@@ -2399,6 +2399,81 @@ static std::vector<const ObjBox*> ParagraphOf(int page, const ObjBox& box) {
   return lines;
 }
 /** ดับเบิลคลิกข้อความเดิมของ PDF: แก้ทั้งย่อหน้าแบบข้อความไหลต่อกัน (กด Alt ค้างเพื่อแก้เฉพาะบรรทัดที่คลิก) */
+/** ชื่อตระกูลฟอนต์ (name ID 1) ที่เขียนอยู่ในไฟล์ฟอนต์ TrueType/OpenType */
+static std::wstring FontFamilyFromData(const std::vector<uint8_t>& d) {
+  auto u16 = [&](size_t o) { return o + 2 <= d.size() ? (unsigned)(d[o] << 8 | d[o + 1]) : 0u; };
+  auto u32 = [&](size_t o) { return o + 4 <= d.size() ? ((unsigned)d[o] << 24 | (unsigned)d[o + 1] << 16 | (unsigned)d[o + 2] << 8 | d[o + 3]) : 0u; };
+  if (d.size() < 12) return L"";
+  unsigned tag = u32(0);
+  if (tag != 0x00010000 && tag != 0x4F54544F && tag != 0x74727565) return L"";   // TrueType, 'OTTO', 'true'
+  unsigned n = u16(4);
+  for (unsigned i = 0; i < n; i++) {
+    size_t rec = 12 + (size_t)i * 16;
+    if (u32(rec) != 0x6E616D65) continue;   // ตาราง 'name'
+    size_t off = u32(rec + 8), len = u32(rec + 12);
+    if (off + len > d.size() || len < 6) return L"";
+    unsigned cnt = u16(off + 2), strs = u16(off + 4);
+    std::wstring mac;
+    for (unsigned k = 0; k < cnt; k++) {
+      size_t r = off + 6 + (size_t)k * 12;
+      unsigned plat = u16(r), id = u16(r + 6), l = u16(r + 8), o = u16(r + 10);
+      if (id != 1) continue;
+      size_t st = off + strs + o;
+      if (st + l > d.size()) continue;
+      if (plat == 3 || plat == 0) {   // ชื่อแบบ UTF-16BE
+        std::wstring w;
+        for (unsigned j = 0; j + 1 < l; j += 2) w += (wchar_t)(d[st + j] << 8 | d[st + j + 1]);
+        if (!w.empty()) return w;
+      } else if (plat == 1 && mac.empty()) {
+        for (unsigned j = 0; j < l; j++) mac += (wchar_t)d[st + j];
+      }
+    }
+    return mac;
+  }
+  return L"";
+}
+/** ฟอนต์ที่ฝังมาในไฟล์ PDF: โหลดเข้าโปรแกรมนี้ (ไม่ได้ติดตั้งลงเครื่อง) แล้วคืนชื่อฟอนต์ให้ใช้ได้เหมือนฟอนต์ทั่วไป
+ *  คืนค่าว่างเมื่อฟอนต์ไม่ได้ฝังมา อ่านชื่อไม่ได้ หรือแสดงตัวอักษรของข้อความนี้ได้ไม่ครบ
+ *  (ฟอนต์ใน PDF มักถูกตัดเหลือเฉพาะตัวอักษรที่เอกสารใช้ และบางไฟล์ไม่มีตารางตัวอักษรเลย) */
+static std::wstring LoadEmbeddedFont(FPDF_FONT pf, const std::string& key, const std::wstring& text) {
+  static std::map<std::string, std::wstring> loaded;
+  auto it = loaded.find(key);
+  if (it == loaded.end()) {
+    std::wstring face;
+    size_t n = 0;
+    if (FPDFFont_GetIsEmbedded(pf) == 1 && FPDFFont_GetFontData(pf, nullptr, 0, &n) && n > 512 && n < 64u * 1024 * 1024) {
+      std::vector<uint8_t> d(n);
+      size_t got = 0;
+      if (FPDFFont_GetFontData(pf, d.data(), n, &got) && got == n) {
+        face = FontFamilyFromData(d);
+        DWORD cnt = 0;
+        if (!face.empty() && (!AddFontMemResourceEx(d.data(), (DWORD)n, nullptr, &cnt) || !cnt)) face.clear();
+      }
+    }
+    it = loaded.emplace(key, face).first;
+  }
+  const std::wstring& face = it->second;
+  if (face.empty()) return L"";
+  bool ok = false;
+  HDC dc = GetDC(nullptr);
+  LOGFONTW lf{}; lf.lfHeight = -20; lf.lfCharSet = DEFAULT_CHARSET; lstrcpynW(lf.lfFaceName, face.c_str(), LF_FACESIZE);
+  if (HFONT f = CreateFontIndirectW(&lf)) {
+    HGDIOBJ old = SelectObject(dc, f);
+    wchar_t actual[LF_FACESIZE] = L"";
+    GetTextFaceW(dc, LF_FACESIZE, actual);
+    if (lstrcmpiW(actual, lf.lfFaceName) == 0 && !text.empty()) {   // ระบบไม่ได้แอบใช้ฟอนต์อื่นแทน
+      std::vector<WORD> gi(text.size(), 0);
+      int total = 0, shown = 0;
+      if (GetGlyphIndicesW(dc, text.c_str(), (int)text.size(), gi.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR)
+        for (size_t i = 0; i < text.size(); i++) if (text[i] > 32) { total++; if (gi[i] != 0xFFFF) shown++; }
+      ok = total > 0 && shown * 100 >= total * 97;
+    }
+    SelectObject(dc, old);
+    DeleteObject(f);
+  }
+  ReleaseDC(nullptr, dc);
+  return ok ? face : L"";
+}
 static void EditExistingText(int page, const ObjBox& hit) {
   std::vector<const ObjBox*> para = GetKeyState(VK_MENU) < 0 ? std::vector<const ObjBox*>{&hit} : ParagraphOf(page, hit);
   ObjBox box = *para[0], whole = *para[0];   // box = บรรทัดแรก ใช้เป็นหลักของฟอนต์ ขนาด และสี; whole = กรอบของทั้งย่อหน้า
@@ -2436,7 +2511,8 @@ static void EditExistingText(int page, const ObjBox& hit) {
   auto has = [&](const char* k) { return low.find(k) != std::string::npos; };
   bool bold = weight >= 600 || has("bold") || has("black") || has("heavy") || has("demi");
   bool italic = angle != 0 || has("italic") || has("oblique");
-  std::wstring face = MatchInstalledFont(name);
+  std::wstring face = _wgetenv(L"WPDF_NO_FONT_MATCH") ? L"" : MatchInstalledFont(name);   // ตัวแปรนี้ใช้ทดสอบทางฟอนต์ฝังบนเครื่องที่มีฟอนต์นั้นติดตั้งอยู่
+  if (face.empty() && pf) face = LoadEmbeddedFont(pf, fn, text);   // ไม่ได้ติดตั้งในเครื่อง: ใช้ฟอนต์ที่ฝังมาในไฟล์เอง เพื่อให้หน้าตาเหมือนเดิม
   if (!face.empty()) lstrcpynW(A.textFont.lfFaceName, face.c_str(), LF_FACESIZE);   // ไม่มีในเครื่อง: ใช้ฟอนต์ที่เลือกอยู่แทน
   A.textFont.lfWeight = bold ? FW_BOLD : FW_NORMAL; A.textFont.lfItalic = italic;
   // --- ขนาดและตำแหน่ง: วัดจากรูปร่างจริงของข้อความ เพื่อให้ข้อความใหม่สูงเท่าของเดิมแม้ต้องใช้ฟอนต์อื่นแทน

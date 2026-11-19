@@ -11,14 +11,31 @@ final class ImageAnnot: PDFAnnotation {
         self.init(bounds: bounds, forType: .stamp, withProperties: nil)
         self.image = image
     }
+    /// A piece of a page lifted with the edit tool is not a picture of it: it is the page's own drawing again, cut to the piece.
+    /// Text stays text and lines stay lines, so it is as sharp as the rest of the page at any zoom and in print.
+    var sourcePage: CGPDFPage?
+    var sourceRect = NSRect.zero
+
+    func paint(in ctx: CGContext) {
+        if let src = sourcePage, sourceRect.width > 0, sourceRect.height > 0 {
+            ctx.saveGState()
+            ctx.clip(to: bounds)
+            ctx.translateBy(x: bounds.minX, y: bounds.minY)
+            ctx.scaleBy(x: bounds.width / sourceRect.width, y: bounds.height / sourceRect.height)
+            ctx.translateBy(x: -sourceRect.minX, y: -sourceRect.minY)
+            ctx.drawPDFPage(src)
+            ctx.restoreGState()
+        } else if let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: bounds)
+        }
+    }
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { super.draw(with: box, in: context); return }
-        context.interpolationQuality = .high
-        context.draw(cg, in: bounds)
+        if sourcePage == nil, image == nil { super.draw(with: box, in: context) } else { paint(in: context) }
     }
     override func copy(with zone: NSZone? = nil) -> Any {
         let c = super.copy(with: zone)
-        (c as? ImageAnnot)?.image = image
+        if let c = c as? ImageAnnot { c.image = image; c.sourcePage = sourcePage; c.sourceRect = sourceRect }
         return c
     }
 }
@@ -56,7 +73,17 @@ struct TextStyle {
     var bold = false, italic = false
     var align = 0                       // 0 left, 1 centre, 2 right, 3 justified
     var color = rgb(26, 26, 26)
+    /// The exact font (PostScript name) when the text keeps the font of the document or of the box it came from, with the
+    /// weight and slant that font has by itself. Choosing another family in the option bar clears it.
+    var exact: String?
+    var exactBold = false, exactItalic = false
     var font: NSFont {
+        if let exact, var f = NSFont(name: exact, size: size) {
+            let fm = NSFontManager.shared
+            if bold != exactBold { f = bold ? fm.convert(f, toHaveTrait: .boldFontMask) : fm.convert(f, toNotHaveTrait: .boldFontMask) }
+            if italic != exactItalic { f = italic ? fm.convert(f, toHaveTrait: .italicFontMask) : fm.convert(f, toNotHaveTrait: .italicFontMask) }
+            return f
+        }
         var traits: NSFontTraitMask = []
         if bold { traits.insert(.boldFontMask) }
         if italic { traits.insert(.italicFontMask) }
@@ -505,7 +532,9 @@ extension ViewerWindowController {
         guard let bitmap = Self.pageBitmap(page) else { return nil }
         guard let part = Self.regionBitmap(page, r) else { return nil }
         let cover = coverAnnotation(r, on: page, bitmap: bitmap)
-        let img = ImageAnnot(image: NSImage(cgImage: part, size: r.size), bounds: r)
+        let img = ImageAnnot(image: NSImage(cgImage: part, size: r.size), bounds: r)   // the picture is only the fallback
+        img.sourcePage = page.pageRef
+        img.sourceRect = r
         undo?.beginUndoGrouping()
         add(cover, to: page, name: L("Move", "ย้าย"))
         add(img, to: page, name: L("Move", "ย้าย"))
@@ -573,6 +602,7 @@ extension ViewerWindowController {
             s.size = f.pointSize
             let t = NSFontManager.shared.traits(of: f)
             s.bold = t.contains(.boldFontMask); s.italic = t.contains(.italicFontMask)
+            s.exact = f.fontName; s.exactBold = s.bold; s.exactItalic = s.italic   // editing a box again keeps its very font
         }
         s.color = a.fontColor ?? .black
         s.align = a.alignment == .center ? 1 : (a.alignment == .right ? 2 : (a.alignment == .justified ? 3 : 0))
@@ -603,13 +633,25 @@ extension ViewerWindowController {
             }
             if let c = at.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor { s.color = c.usingColorSpace(.sRGB) ?? .black }
         }
-        // The font of the file is often not on this Mac, and the one that stands in for it runs wider or narrower at the same
-        // point size. The size is therefore set so that the clicked line comes out as wide as it is on the page (the Windows
-        // app measures the ink of the glyphs for the same reason): the text then wraps where it did before.
-        let sample = (line.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let now = (sample as NSString).size(withAttributes: [.font: s.font]).width
-        let target = line.bounds(for: page).width
-        if now > 1, target > 1, sample.count >= 4 { s.size = max(5, (s.size * min(1.6, max(0.5, target / now)) * 2).rounded() / 2) }
+        // The document's own font first: the one the page names where this line starts, taken from this Mac when it is installed
+        // and otherwise from the copy inside the PDF. Its size is the real one from the page.
+        PageFonts.lastNote = PageFonts.describe(on: page, line: line.bounds(for: page), x: pt.x)
+        if let own = PageFonts.font(on: page, line: line.bounds(for: page), x: pt.x, text: para.text) {
+            s.exact = own.font.fontName; s.exactBold = own.bold; s.exactItalic = own.italic
+            s.family = own.font.familyName ?? s.family
+            s.size = own.font.pointSize; s.bold = own.bold; s.italic = own.italic
+            PageFonts.lastNote += " used=\(own.source):\(own.font.fontName)"
+        } else {
+            // No such font here and none usable in the file: a stand-in runs wider or narrower at the same point size, so the size
+            // is set to make the clicked line as wide as it is on the page. The text then wraps where it did before.
+            // For Thai text the stand-in is Sarabun, which comes with the app and is close to the Thai fonts documents use.
+            if para.text.unicodeScalars.contains(where: { $0.value >= 0x0E00 && $0.value <= 0x0E7F }), NSFontManager.shared.availableFontFamilies.contains("Sarabun") { s.family = "Sarabun" }
+            let sample = (line.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let now = (sample as NSString).size(withAttributes: [.font: s.font]).width
+            let target = line.bounds(for: page).width
+            if now > 1, target > 1, sample.count >= 4 { s.size = max(5, (s.size * min(1.6, max(0.5, target / now)) * 2).rounded() / 2) }
+            PageFonts.lastNote += " used=stand-in:\(s.font.fontName)"
+        }
         selectObject(nil)
         beginTyping(on: page, topLeft: NSPoint(x: b.minX - 2, y: b.maxY + 2), style: s, wrap: para.lines > 1 ? b.width + 4 : nil, coverBounds: b,
                     cover: Self.paperColor(around: b, bitmap: Self.pageBitmap(page)))

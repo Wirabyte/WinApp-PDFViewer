@@ -146,7 +146,7 @@ extension ViewerWindowController {
         m.popUp(positioning: m.items.first { $0.state == .on }, at: p, in: chrome)
         if let t = typing { window?.makeFirstResponder(t.view) }
     }
-    @objc func fontChosen(_ sender: NSMenuItem) { changeStyle { $0.family = sender.title } }
+    @objc func fontChosen(_ sender: NSMenuItem) { changeStyle { $0.family = sender.title; $0.exact = nil } }
 
     // MARK: typing on the page
 

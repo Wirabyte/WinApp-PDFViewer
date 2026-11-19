@@ -446,7 +446,7 @@ extension ViewerWindowController {
             let box = ts.box.map { NSStringFromRect($0) } ?? "none"
             let lines = pdfView.currentPage.map { "\(objectBoxes($0).count) images=\(Self.imageBoxes($0).count)" } ?? "-1"
             let withPictures = (0..<min(doc?.pageCount ?? 0, 130)).filter { i in doc?.page(at: i).map { !Self.imageBoxes($0).isEmpty } ?? false }.prefix(6).map { $0 + 1 }
-            try? "EDIT picturePages=\(withPictures) tool=\(armedTool) pane=\(showPane ? paneTab : -1) bar=\(showOptionBar) typing=\(typing != nil) typed=\(typing?.view.string ?? "") selected=\(sel) box=\(box) lines=\(lines) undo=\(undo?.canUndo ?? false)".write(toFile: arg, atomically: true, encoding: .utf8)
+            try? "EDIT font=[\(PageFonts.lastNote)] typingFont=\(typing?.view.font?.fontName ?? "-") \(typing?.style.size ?? 0) picturePages=\(withPictures) tool=\(armedTool) pane=\(showPane ? paneTab : -1) bar=\(showOptionBar) typing=\(typing != nil) typed=\(typing?.view.string ?? "") selected=\(sel) box=\(box) lines=\(lines) undo=\(undo?.canUndo ?? false)".write(toFile: arg, atomically: true, encoding: .utf8)
         case "grid": toggleGrid(nil)
         case "gridrotate": gridRotate(90)
         case "compress":

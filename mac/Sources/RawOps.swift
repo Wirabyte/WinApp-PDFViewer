@@ -171,8 +171,8 @@ extension ViewerWindowController {
     /// Things made with the edit tools that belong into the page content: text boxes, pictures, and white covers.
     static func isOwnObject(_ a: PDFAnnotation) -> Bool { isOwnText(a) || a is ImageAnnot || (a.value(forAnnotationKey: .name) as? String) == coverMark }
     static func drawOwnObject(_ a: PDFAnnotation) {
-        if let img = (a as? ImageAnnot)?.image, let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            NSGraphicsContext.current?.cgContext.draw(cg, in: a.bounds)
+        if let img = a as? ImageAnnot, let ctx = NSGraphicsContext.current?.cgContext {
+            img.paint(in: ctx)
         } else if isOwnText(a) {
             drawTextBox(a)
         } else {
