@@ -89,7 +89,7 @@ enum PrintJob {
                 ctx.translateBy(x: box.minX, y: box.minY)
                 ctx.scaleBy(x: s, y: s)
                 ctx.concatenate(page.transform(for: .cropBox))
-                page.draw(with: .cropBox, to: ctx)
+                ViewerWindowController.showingOwn(page) { page.draw(with: .cropBox, to: ctx) }
             }
             ctx.restoreGState()
             if o.border { ctx.setStrokeColor(CGColor(gray: 0.55, alpha: 1)); ctx.setLineWidth(0.6); ctx.stroke(box) }
@@ -101,7 +101,7 @@ enum PrintJob {
         ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.scaleBy(x: scale, y: scale)
         ctx.concatenate(page.transform(for: .cropBox))
-        page.draw(with: .cropBox, to: ctx)
+        ViewerWindowController.showingOwn(page) { page.draw(with: .cropBox, to: ctx) }
         return ctx.makeImage()
     }
     /// All sheets as one PDF, ready for the printer.

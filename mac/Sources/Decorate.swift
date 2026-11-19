@@ -170,7 +170,8 @@ extension ViewerWindowController {
             guard let page = doc.page(at: i) else { continue }
             let b = page.bounds(for: .cropBox), rotated = page.rotation % 180 != 0
             let size = NSSize(width: (rotated ? b.height : b.width) * 150 / 72, height: (rotated ? b.width : b.height) * 150 / 72)
-            let img = page.thumbnail(of: size, for: .cropBox)
+            var img = NSImage()
+            Self.showingOwn(page) { img = page.thumbnail(of: size, for: .cropBox) }
             guard let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.88]) else { continue }
             let name = String(format: "%@-%03d.jpg", baseName, i + 1)
             if (try? jpg.write(to: dir.appendingPathComponent(name))) != nil { n += 1 }

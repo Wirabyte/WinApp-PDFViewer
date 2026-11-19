@@ -167,6 +167,13 @@ extension ViewerWindowController {
 
     static let textMark = "wpdf-text"
     static let coverMark = "wpdf-cover"
+    /// Runs a page rendering (bitmap, print, export) with the app's own objects handed back to PDFKit for its duration.
+    static func showingOwn(_ page: PDFPage, _ body: () -> Void) {
+        let hidden = page.annotations.filter { ownOnScreen($0) && !$0.shouldDisplay }
+        for a in hidden { a.shouldDisplay = true }
+        body()
+        for a in hidden { a.shouldDisplay = false }
+    }
     static func isOwnText(_ a: PDFAnnotation) -> Bool { a.type == "FreeText" && (a.value(forAnnotationKey: .name) as? String) == textMark }
     /// Things made with the edit tools that belong into the page content: text boxes, pictures, and white covers.
     static func isOwnObject(_ a: PDFAnnotation) -> Bool { isOwnText(a) || a is ImageAnnot || (a.value(forAnnotationKey: .name) as? String) == coverMark }

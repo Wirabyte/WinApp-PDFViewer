@@ -247,6 +247,29 @@ extension ViewerWindowController {
 
     // MARK: frames on the page
 
+    static let inkMark = "wpdf-ink"
+    /// Things this layer paints instead of PDFKit: the edit objects that go into the page on save, and pen strokes made here.
+    static func ownOnScreen(_ a: PDFAnnotation) -> Bool { isOwnObject(a) || (a.value(forAnnotationKey: .name) as? String) == inkMark }
+    /// Takes such a thing away from PDFKit's own (coarse) display. It stays on the page for everything else.
+    static func hideOwn(_ a: PDFAnnotation) { if ownOnScreen(a) { a.shouldDisplay = false } }
+    /// Paints one of them in page coordinates.
+    static func drawOwn(_ a: PDFAnnotation, in ctx: CGContext) {
+        if (a.value(forAnnotationKey: .name) as? String) == inkMark {
+            ctx.saveGState()
+            ctx.translateBy(x: a.bounds.minX, y: a.bounds.minY)
+            a.color.setStroke()
+            for p in a.paths ?? [] {
+                let q = p.copy() as! NSBezierPath
+                q.lineWidth = a.border?.lineWidth ?? 1
+                q.lineCapStyle = .round; q.lineJoinStyle = .round
+                q.stroke()
+            }
+            ctx.restoreGState()
+        } else {
+            drawOwnObject(a)
+        }
+    }
+
     /// The boxes of the page's own text lines: what the edit tool outlines and lets the user pick.
     func objectBoxes(_ page: PDFPage) -> [NSRect] {
         let key = ObjectIdentifier(page)
@@ -322,6 +345,26 @@ extension ViewerWindowController {
             let p = NSBezierPath(rect: q); p.lineWidth = 1; p.stroke()
         }
         let blue = rgb(37, 99, 235)
+        // What the app itself put on the page (moved pieces, typed text, pictures, pen strokes, covers) is painted here, at the
+        // resolution of the screen. PDFKit shows annotations from a copy made at 100%, coarse as soon as the page is zoomed
+        // in, so these are hidden from it (hideOwn) and drawn by this layer instead.
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            for page in pdfView.visiblePages {
+                // Pen strokes of a file saved by this app come back as ordinary annotations: they are taken over here too.
+                for a in page.annotations where Self.ownOnScreen(a) && a.shouldDisplay && a !== ts.temp { a.shouldDisplay = false }
+                let own = page.annotations.filter { Self.ownOnScreen($0) && !$0.shouldDisplay }
+                if own.isEmpty { continue }
+                func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { overlay.convert(pdfView.convert(NSPoint(x: x, y: y), from: page), from: pdfView) }
+                let o = pt(0, 0), ex = pt(1, 0), ey = pt(0, 1)
+                ctx.saveGState()
+                ctx.concatenate(CGAffineTransform(a: ex.x - o.x, b: ex.y - o.y, c: ey.x - o.x, d: ey.y - o.y, tx: o.x, ty: o.y))   // page units to this layer
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                for a in own { Self.drawOwn(a, in: ctx) }
+                NSGraphicsContext.restoreGraphicsState()
+                ctx.restoreGState()
+            }
+        }
         if armedTool == 9 {   // every line of text that can be picked carries a thin frame
             let line = Theme.current.dark ? rgb(140, 160, 255, 0.59) : rgb(90, 110, 200, 0.51)
             for page in pdfView.visiblePages {

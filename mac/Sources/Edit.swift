@@ -15,6 +15,9 @@ final class ImageAnnot: PDFAnnotation {
     /// Text stays text and lines stay lines, so it is as sharp as the rest of the page at any zoom and in print.
     var sourcePage: CGPDFPage?
     var sourceRect = NSRect.zero
+    /// The colour of the paper where the piece came from. On screen PDFKit shows what an annotation draws from a low
+    /// resolution copy, so the window paints lifted pieces itself, sharp, over that copy (drawEditMarks): this colour hides the copy.
+    var paper: NSColor?
 
     func paint(in ctx: CGContext) {
         if let src = sourcePage, sourceRect.width > 0, sourceRect.height > 0 {
@@ -35,7 +38,7 @@ final class ImageAnnot: PDFAnnotation {
     }
     override func copy(with zone: NSZone? = nil) -> Any {
         let c = super.copy(with: zone)
-        if let c = c as? ImageAnnot { c.image = image; c.sourcePage = sourcePage; c.sourceRect = sourceRect }
+        if let c = c as? ImageAnnot { c.image = image; c.sourcePage = sourcePage; c.sourceRect = sourceRect; c.paper = paper }
         return c
     }
 }
@@ -353,11 +356,13 @@ extension ViewerWindowController {
     }
     private func showTemp(_ a: PDFAnnotation, on page: PDFPage) {
         clearTemp()
+        Self.hideOwn(a)
         page.addAnnotation(a)
         ts.temp = a
+        overlay.needsDisplay = true
     }
     private func clearTemp() {
-        if let t = ts.temp { t.page?.removeAnnotation(t) }
+        if let t = ts.temp { t.page?.removeAnnotation(t); overlay.needsDisplay = true }
         ts.temp = nil
     }
 
@@ -373,6 +378,7 @@ extension ViewerWindowController {
         let border = PDFBorder(); border.lineWidth = inkWidth   // colour and width come from the option bar
         a.border = border
         a.color = inkColor
+        a.setValue(Self.inkMark, forAnnotationKey: .name)   // painted by the app's own layer, sharp at any zoom
         return a
     }
     private func rectAnnotation(_ p: NSPoint, _ q: NSPoint, redact: Bool) -> PDFAnnotation {
@@ -535,6 +541,7 @@ extension ViewerWindowController {
         let img = ImageAnnot(image: NSImage(cgImage: part, size: r.size), bounds: r)   // the picture is only the fallback
         img.sourcePage = page.pageRef
         img.sourceRect = r
+        img.paper = cover.interiorColor
         undo?.beginUndoGrouping()
         add(cover, to: page, name: L("Move", "ย้าย"))
         add(img, to: page, name: L("Move", "ย้าย"))
@@ -777,7 +784,13 @@ extension ViewerWindowController {
         if let f = ts.frame, let p = f.page { hidden.append((p, f)) }
         if let t = ts.temp, let p = t.page { hidden.append((p, t)) }
         for (p, a) in hidden { p.removeAnnotation(a) }
+        // Pen strokes are hidden from PDFKit's display while the app paints them itself; in a written file they must show.
+        var shown: [PDFAnnotation] = []
+        if let d = pdfView.document {
+            for i in 0..<d.pageCount { for a in d.page(at: i)?.annotations ?? [] where Self.ownOnScreen(a) && !a.shouldDisplay { a.shouldDisplay = true; shown.append(a) } }
+        }
         body()
+        for a in shown { a.shouldDisplay = false }
         for (p, a) in hidden { p.addAnnotation(a) }
     }
     var redactCount: Int { ts.redacts.filter { $0.0.document === pdfView.document && $0.1.page != nil }.count }
@@ -839,7 +852,7 @@ extension ViewerWindowController {
         ctx.interpolationQuality = .high
         ctx.scaleBy(x: CGFloat(w) / r.width, y: CGFloat(h) / r.height)
         ctx.translateBy(x: -r.minX, y: -r.minY)
-        page.draw(with: .mediaBox, to: ctx)
+        showingOwn(page) { page.draw(with: .mediaBox, to: ctx) }
         return ctx.makeImage()
     }
     static func pageBitmap(_ page: PDFPage, black rects: [NSRect] = []) -> (CGImage, NSRect, CGFloat)? {
@@ -853,7 +866,7 @@ extension ViewerWindowController {
         ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.scaleBy(x: s, y: s)
         ctx.translateBy(x: -box.minX, y: -box.minY)
-        ctx.saveGState(); page.draw(with: .mediaBox, to: ctx); ctx.restoreGState()
+        ctx.saveGState(); showingOwn(page) { page.draw(with: .mediaBox, to: ctx) }; ctx.restoreGState()
         ctx.setFillColor(CGColor(gray: 0, alpha: 1))
         for r in rects { ctx.fill(r) }
         guard let cg = ctx.makeImage() else { return nil }

@@ -20,7 +20,7 @@ enum Comparer {
             ctx.setFillColor(gray: 1, alpha: 1)
             ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))
             ctx.scaleBy(x: scale, y: scale)
-            page.draw(with: .cropBox, to: ctx)
+            ViewerWindowController.showingOwn(page) { page.draw(with: .cropBox, to: ctx) }
         }
         return buf
     }

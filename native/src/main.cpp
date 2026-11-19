@@ -1974,7 +1974,12 @@ static std::vector<TextLine> BreakLines(HDC dc, const std::wstring& text, int ma
 // จึงใช้วิธี: ปิดทับของเดิมด้วยสีพื้นหลัง แล้ววางสำเนาที่หน้าตาเหมือนเดิมเป็นวัตถุใหม่ ซึ่งย้าย ย่อขยาย ลบ และเลิกทำได้ตามปกติ
 /** ถ่ายสำเนาบริเวณกล่องจากหน้าจริงที่ความละเอียด 4 เท่า (288 dpi) เป็นวัตถุรูปภาพวางตรงตำแหน่งเดิม. bg = สีพื้นหลังที่มุมกล่อง */
 static FPDF_PAGEOBJECT RasterCopy(int page, const ObjBox& box, COLORREF* bg) {
-  const double K = 4, pad = 0.8;
+  // ข้อความ: 600 dpi เพื่อให้ยังคมเมื่อซูมบนจอความละเอียดสูง (เดิม 288 dpi เห็นเป็นเม็ดเมื่อซูมเกินราว 200%); รูปภาพ: 288 dpi พอ
+  // ชิ้นใหญ่มากจะลดความละเอียดลงให้ไม่เกินประมาณ 24 ล้านพิกเซล
+  const double pad = 0.8;
+  double K = box.type == FPDF_PAGEOBJ_TEXT ? 600.0 / 72.0 : 4.0;
+  double area = ((double)(box.r - box.l) + 2 * pad) * ((double)(box.t - box.b) + 2 * pad);
+  if (area > 1) K = min(K, sqrt(24000000.0 / area));
   double pwpt, phpt; A.pdf.PageSize(page, pwpt, phpt);
   FPDF_PAGE p = A.pdf.Page(page);
   int W = (int)(pwpt * K), H = (int)(phpt * K), x0, y0, x1, y1;

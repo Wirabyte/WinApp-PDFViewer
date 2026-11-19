@@ -94,14 +94,18 @@ extension ViewerWindowController {
     func add(_ a: PDFAnnotation, to page: PDFPage, name: String) {
         a.userName = Prefs.author
         a.modificationDate = Date()
+        Self.hideOwn(a)
         page.addAnnotation(a)
+        overlay.needsDisplay = true
         undo?.registerUndo(withTarget: self) { me in me.remove(a, from: page, name: name) }
         undo?.setActionName(name)
     }
     func remove(_ a: PDFAnnotation, from page: PDFPage, name: String) {
         page.removeAnnotation(a)
+        overlay.needsDisplay = true
         undo?.registerUndo(withTarget: self) { me in
             page.addAnnotation(a)
+            me.overlay.needsDisplay = true
             me.undo?.registerUndo(withTarget: me) { me2 in me2.remove(a, from: page, name: name) }
         }
         undo?.setActionName(name)
@@ -447,6 +451,15 @@ extension ViewerWindowController {
             let lines = pdfView.currentPage.map { "\(objectBoxes($0).count) images=\(Self.imageBoxes($0).count)" } ?? "-1"
             let withPictures = (0..<min(doc?.pageCount ?? 0, 130)).filter { i in doc?.page(at: i).map { !Self.imageBoxes($0).isEmpty } ?? false }.prefix(6).map { $0 + 1 }
             try? "EDIT font=[\(PageFonts.lastNote)] typingFont=\(typing?.view.font?.fontName ?? "-") \(typing?.style.size ?? 0) picturePages=\(withPictures) tool=\(armedTool) pane=\(showPane ? paneTab : -1) bar=\(showOptionBar) typing=\(typing != nil) typed=\(typing?.view.string ?? "") selected=\(sel) box=\(box) lines=\(lines) undo=\(undo?.canUndo ?? false)".write(toFile: arg, atomically: true, encoding: .utf8)
+        case "realshot":   // realshot:path saves the window's real pixels, as the window server holds them (what the user sees)
+            typealias Fn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            if let w = window, let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {
+                let f = unsafeBitCast(sym, to: Fn.self)
+                // null rect, only this window, ignore its shadow frame, best resolution
+                if let cg = f(.null, 1 << 3, UInt32(w.windowNumber), (1 << 0) | (1 << 3))?.takeRetainedValue() {
+                    try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: arg))
+                } else { try? "no image".write(toFile: arg + ".txt", atomically: true, encoding: .utf8) }
+            }
         case "grid": toggleGrid(nil)
         case "gridrotate": gridRotate(90)
         case "compress":
