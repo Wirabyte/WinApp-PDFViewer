@@ -128,6 +128,63 @@ The result is `native\dist\setup\W-PDFViewer-Setup.exe`.
 
 No other tools are needed. PDFium binaries and headers are already in `native\third_party`.
 
+## macOS version
+
+The `mac/` folder holds a separate native app for macOS, written in Swift with AppKit and Apple's PDFKit.
+It shares no code with the Windows app (that one is pure Win32), but follows the same ideas: native, small and fast.
+
+```bash
+cd mac
+./build.sh        # needs only the Xcode command line tools
+open dist/W-PDFViewer.app
+```
+
+The result is a small universal app (Apple silicon and Intel) for macOS 12 and later.
+Its window is drawn by the app itself so it looks like the Windows version: document tabs, the All tools / Edit / Convert / Comment
+panes, the floating tool strip, the right rail and the zoom slider, in the same colours and fonts.
+
+| Area | On macOS |
+|---|---|
+| Read | Tabs, zoom, single / two-page / book layout, full screen, dark and light theme, search with match counter, links, bookmarks (also built from the contents page), hand tool |
+| Edit | Change existing text a paragraph at a time, add text with font, size, style, alignment and colour, lift any area of a page as a movable picture, insert images, draw, stamps, signature (drawn or from a picture), select, move, resize and delete objects, undo |
+| Comment | Highlight, underline, strikethrough, sticky notes, list of all comments in the document |
+| Pages | Organize Pages grid, rotate, move, delete, extract, insert, crop, split, combine |
+| Decorate | Header and footer, page numbers, watermark (written as real, searchable text) |
+| Convert | PDF from images, Word, RTF, OpenDocument, HTML; PowerPoint and Excel through Keynote and Numbers; export to JPG, Word (text only) and plain text |
+| Protect | Password (open, set, remove), permanent redaction, digital signatures verified and shown |
+| Other | Reduce file size, compare two files, create links, add / rename / delete bookmarks, properties, preferences, print |
+
+`build.sh` also makes `dist/W-PDFViewer.dmg` (the app next to a link to Applications).
+
+How it differs from the Windows app:
+
+- Edited text is covered and rewritten on top, as on Windows. On save the new text, pictures, stamps and signatures are written into the page content, so the new text is searchable. The covered original stays in the file underneath.
+- Redaction turns each affected page into a picture, so nothing under the black boxes remains. The text outside the boxes is put back as invisible text and can still be searched and copied.
+- Instead of the Office add-in, *Save as W-PDF in Print Dialogs* (app menu or Preferences) adds an entry to the PDF menu of every app's print dialog, Word, Excel and PowerPoint included.
+- Dialogs are standard macOS dialogs and printing uses the system print panel (its Layout section has pages per sheet and two-sided printing).
+
+<details>
+<summary><b>Why the Mac app has its own PDF structure engine</b></summary>
+
+As soon as the set of pages of a `PDFDocument` changes (delete, reorder, insert, copy a page into another document,
+redraw a page into a PDF context), PDFKit re-creates every font when it writes the file, and for many files, for
+example everything exported by Word, the text can then no longer be searched or copied. Only annotations and page
+attributes (rotation, crop) are safe. PDFKit also keeps a dead copy of the loaded file inside what it writes, and its
+Quartz filters make files larger instead of smaller.
+
+So every page operation goes through `mac/Sources/RawPDF.swift`, which builds a new file out of pages of existing
+files and copies their objects byte for byte. Header, footer, watermark, edited text and placed pictures are added as
+a form XObject painted after the page's own content. It reads files protected with RC4 or AES 128 bit (the kind the
+Windows app and PDFKit write). `Compress.swift` re-compresses pictures for *Reduce File Size* and drops the dead copy
+after every save.
+</details>
+
+The app is signed ad hoc, so it runs on the Mac that built it. Sharing it with other Macs needs a
+Developer ID signature and notarization.
+
+Test switches for automated checks: `--shot out.png`, `--password pw` and `--do "step,step"`
+(steps are listed in `runTestStep` in `mac/Sources/Tools.swift`).
+
 ## Project layout
 
 ```
