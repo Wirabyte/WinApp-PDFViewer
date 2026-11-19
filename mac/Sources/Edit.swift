@@ -13,6 +13,7 @@ final class ImageAnnot: PDFAnnotation {
     }
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { super.draw(with: box, in: context); return }
+        context.interpolationQuality = .high
         context.draw(cg, in: bounds)
     }
     override func copy(with zone: NSZone? = nil) -> Any {
@@ -502,9 +503,7 @@ extension ViewerWindowController {
     @discardableResult func liftRegion(on page: PDFPage, rect r: NSRect) -> PDFAnnotation? {
         selectObject(nil)
         guard let bitmap = Self.pageBitmap(page) else { return nil }
-        let (cg, box, s) = bitmap
-        let px = CGRect(x: (r.minX - box.minX) * s, y: (box.maxY - r.maxY) * s, width: r.width * s, height: r.height * s).integral
-        guard let part = cg.cropping(to: px) else { return nil }
+        guard let part = Self.regionBitmap(page, r) else { return nil }
         let cover = coverAnnotation(r, on: page, bitmap: bitmap)
         let img = ImageAnnot(image: NSImage(cgImage: part, size: r.size), bounds: r)
         undo?.beginUndoGrouping()
@@ -784,6 +783,23 @@ extension ViewerWindowController {
         return np
     }
     /// The unrotated page drawn at 200 dpi: the picture, the page's media box and the scale used.
+    /// One area of a page as a sharp picture: 600 dpi, less only when the area is very large. A lifted line of text has to stay
+    /// crisp when the page is zoomed in on a Retina display, which the 200 dpi picture of the whole page is not.
+    static func regionBitmap(_ page: PDFPage, _ r: NSRect) -> CGImage? {
+        let rot = page.rotation
+        page.rotation = 0
+        defer { page.rotation = rot }
+        let k = min(600.0 / 72.0, (24_000_000 / max(1, r.width * r.height)).squareRoot())
+        let w = Int((r.width * k).rounded()), h = Int((r.height * k).rounded())
+        guard w > 0, h > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.scaleBy(x: CGFloat(w) / r.width, y: CGFloat(h) / r.height)
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        page.draw(with: .mediaBox, to: ctx)
+        return ctx.makeImage()
+    }
     static func pageBitmap(_ page: PDFPage, black rects: [NSRect] = []) -> (CGImage, NSRect, CGFloat)? {
         let rot = page.rotation
         page.rotation = 0
