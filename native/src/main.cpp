@@ -6,6 +6,7 @@
 #include "fpdf_annot.h"
 #include "fpdf_doc.h"
 #include "fpdf_transformpage.h"
+#include "fpdf_ppo.h"
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -397,9 +398,25 @@ static RECT DevRect(int i, double l, double b, double r, double t) {
   POINT p1 = PageToDev(i, l, b), p2 = PageToDev(i, r, t);
   return RECT{min(p1.x, p2.x), min(p1.y, p2.y), max(p1.x, p2.x), max(p1.y, p2.y)};
 }
+/** ชิ้นเนื้อหาที่ถูกยกขึ้นมาแบบเวกเตอร์ (VectorCopy): กรอบของชิ้นในพิกัดของตัวมันเอง
+ *  PDFium รายงานกรอบของวัตถุแบบ form เป็นกรอบของเนื้อหาทั้งหน้าที่อยู่ข้างใน จึงต้องคำนวณเองจากกรอบตัดนี้ */
+static std::map<FPDF_PAGEOBJECT, FS_RECTF> g_liftBox;
+static bool ObjBounds(FPDF_PAGEOBJECT o, float* l, float* b, float* r, float* t) {
+  auto it = g_liftBox.find(o);
+  if (it == g_liftBox.end()) return FPDFPageObj_GetBounds(o, l, b, r, t);
+  FS_MATRIX m{1, 0, 0, 1, 0, 0};
+  FPDFPageObj_GetMatrix(o, &m);
+  const FS_RECTF& s = it->second;
+  const float xs[4] = {s.left, s.right, s.left, s.right}, ys[4] = {s.bottom, s.bottom, s.top, s.top};
+  for (int i = 0; i < 4; i++) {
+    float x = m.a * xs[i] + m.c * ys[i] + m.e, y = m.b * xs[i] + m.d * ys[i] + m.f;
+    if (!i) { *l = *r = x; *b = *t = y; } else { *l = min(*l, x); *r = max(*r, x); *b = min(*b, y); *t = max(*t, y); }
+  }
+  return true;
+}
 static RECT ObjRect(const Added& a) {
   float l = 0, b = 0, r = 0, t = 0;
-  FPDFPageObj_GetBounds(a.obj, &l, &b, &r, &t);
+  ObjBounds(a.obj, &l, &b, &r, &t);
   return DevRect(a.page, l, b, r, t);
 }
 
@@ -2004,6 +2021,42 @@ static FPDF_PAGEOBJECT RasterCopy(int page, const ObjBox& box, COLORREF* bg) {
   if (box.type == FPDF_PAGEOBJ_TEXT) FPDFPageObj_SetBlendMode(img, "Multiply");   // พื้นขาวของสำเนาข้อความจะไม่บังสิ่งที่อยู่ข้างใต้
   return img;
 }
+/** สำเนาแบบเวกเตอร์ของบริเวณหนึ่งบนหน้า: เนื้อหาของหน้านั้นเองในรูป form XObject ที่ตัดกรอบเหลือเฉพาะบริเวณนี้
+ *  ตัวอักษรยังเป็นตัวอักษร เส้นยังเป็นเส้น จึงคมเท่าต้นฉบับทุกระดับการซูมและตอนพิมพ์ (ต่างจาก RasterCopy ที่เป็นภาพ)
+ *  ทำผ่านเอกสารชั่วคราว: นำหน้าเข้าไป ตั้งกรอบหน้าเป็นบริเวณที่ต้องการ แล้วให้ PDFium สร้าง XObject จากหน้านั้น
+ *  ของเดิมบนหน้าไม่ถูกแตะต้องเลย คืน nullptr เมื่อทำไม่ได้ (ผู้เรียกจะใช้สำเนาแบบภาพแทน) */
+static FPDF_PAGEOBJECT VectorCopy(int page, const ObjBox& box) {
+  FPDF_PAGE src = A.pdf.Page(page);
+  if (!src || FPDFPage_GetRotation(src) != 0) return nullptr;
+  const float pad = 0.8f;
+  FPDF_DOCUMENT tmp = FPDF_CreateNewDocument();
+  if (!tmp) return nullptr;
+  FPDF_PAGEOBJECT obj = nullptr;
+  int idx = page;
+  if (FPDF_ImportPagesByIndex(tmp, A.pdf.doc, &idx, 1, 0)) {
+    if (FPDF_PAGE tp = FPDF_LoadPage(tmp, 0)) {
+      float l = box.l - pad, b = box.b - pad, r = box.r + pad, t = box.t + pad;
+      FPDFPage_SetMediaBox(tp, l, b, r, t);
+      FPDFPage_SetCropBox(tp, l, b, r, t);
+      FPDF_ClosePage(tp);
+      if (FPDF_XOBJECT xo = FPDF_NewXObjectFromPage(A.pdf.doc, tmp, 0)) {
+        obj = FPDF_NewFormObjectFromXObject(xo);
+        FPDF_CloseXObject(xo);
+        // PDFium เลื่อนเนื้อหาของ XObject ให้มุมซ้ายล่างของกรอบไปอยู่ที่จุดกำเนิด (ใส่ /Matrix ให้) ชิ้นนี้จึงกินพื้นที่ 0,0 ถึง กว้าง,สูง
+        // ในพิกัดของตัวเอง แล้วเลื่อนกลับไปวางทับตำแหน่งเดิมบนหน้า
+        if (obj) {
+          g_liftBox[obj] = FS_RECTF{0, t - b, r - l, 0};
+          FPDFPageObj_Transform(obj, 1, 0, 0, 1, l, b);
+          // XObject นี้มีเนื้อหาของทั้งหน้าอยู่ข้างใน (มองเห็นเฉพาะในกรอบ) การค้นหาจึงจะเจอข้อความของส่วนที่มองไม่เห็นซ้ำอีกชุด
+          // ครอบด้วย ActualText ว่าง เพื่อบอกโปรแกรมอ่านว่าชิ้นนี้ไม่มีข้อความให้ค้น (ข้อความจริงยังอยู่ที่ตำแหน่งเดิมใต้แผ่นปิด)
+          if (FPDF_PAGEOBJECTMARK mk = FPDFPageObj_AddMark(obj, "Span")) FPDFPageObjMark_SetStringParam(A.pdf.doc, obj, mk, "ActualText", "");
+        }
+      }
+    }
+  }
+  FPDF_CloseDocument(tmp);
+  return obj;
+}
 static FPDF_PAGEOBJECT CoverRect(const ObjBox& box, COLORREF bg) {
   FPDF_PAGEOBJECT r = FPDFPageObj_CreateNewRect(box.l - 0.4f, box.b - 0.4f, box.r - box.l + 0.8f, box.t - box.b + 0.8f);
   FPDFPageObj_SetFillColor(r, GetRValue(bg), GetGValue(bg), GetBValue(bg), 255);
@@ -2014,8 +2067,9 @@ static void PageChanged(int page);
 /** ยกวัตถุเดิมของ PDF ขึ้นมาเป็นวัตถุที่ย้ายได้: ปิดทับของเดิม + วางสำเนาตรงที่เดิม. คืนดัชนีของสำเนาใน A.added (-1 = ไม่สำเร็จ) */
 static int LiftBox(int page, const ObjBox& box) {
   COLORREF bg = RGB(255, 255, 255);
-  FPDF_PAGEOBJECT img = RasterCopy(page, box, &bg);
+  FPDF_PAGEOBJECT img = RasterCopy(page, box, &bg);   // ให้สีพื้นหลังสำหรับแผ่นปิด และเป็นทางสำรอง
   if (!img) return -1;
+  if (FPDF_PAGEOBJECT vec = VectorCopy(page, box)) { FPDFPageObj_Destroy(img); img = vec; }   // ปกติใช้สำเนาแบบเวกเตอร์
   BeginAction();
   A.liftSeq = A.holdSeq;
   AddObj(page, CoverRect(box, bg), A.nextGroup++);
@@ -2547,7 +2601,7 @@ static void EditExistingText(int page, const ObjBox& hit) {
 /** ดับเบิลคลิกข้อความที่พิมพ์ด้วยโปรแกรมนี้: แก้ต่อด้วยฟอนต์ ขนาด และสีเดิม */
 static void EditAddedText(int idx) {
   Added a = A.added[idx];
-  float l = 0, b = 0, r = 0, tp = 0; FPDFPageObj_GetBounds(a.obj, &l, &b, &r, &tp);
+  float l = 0, b = 0, r = 0, tp = 0; ObjBounds(a.obj, &l, &b, &r, &tp);
   A.textFont = a.font; A.fontSize = a.size; A.textAlign = a.align;
   StartTextEdit(a.page, l - a.ox, tp - a.oy, a.text, a.group, false, a.wrap);
   A.te.color = a.color; A.te.pitch = a.pitch;
