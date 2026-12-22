@@ -14,6 +14,7 @@ final class Tab {
     var dest: PDFDestination?
     var outline: PDFOutline?
     var fromContents = false, outlineLoaded = false
+    var diskSeen: Date?, diskSkip: Date?   // file date seen on the last check / a changed file that was looked at and not loaded
     init(_ d: PDFDoc) {
         doc = d
         auto = Prefs.zoom != 2
@@ -502,6 +503,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         w.setFrameAutosaveName("MainWindow")
         installToolMonitor()
         themeChanged()
+        // Another app may rewrite the open file (an AI tool editing the PDF, a script building it again): show the new contents.
+        let poll = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in self?.checkDisk() }
+        RunLoop.main.add(poll, forMode: .common)
     }
     required init?(coder: NSCoder) { fatalError("not used") }
 
@@ -601,6 +605,38 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSOutl
         refreshChrome()
         updatePageDisplay()
         window?.makeFirstResponder(pdfView)
+    }
+    /// Loads the file of the current tab again when another app has written it, keeping the page and the zoom.
+    /// A document with unsaved changes is left alone: NSDocument warns about the changed file when it is saved.
+    func checkDisk() {
+        guard let t = tab, let url = t.doc.fileURL, !t.doc.isDocumentEdited else { return }
+        guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return }
+        if let known = t.doc.fileModificationDate, abs(date.timeIntervalSince(known)) < 0.01 { t.diskSeen = date; return }
+        if t.diskSkip == date { return }
+        if t.diskSeen != date { t.diskSeen = date; return }   // just changed: wait one more round so the writer can finish
+        // Not in the middle of typing, a drag, a sheet or a dialog. The next round tries again.
+        if typing != nil || ts.dragging || NSEvent.pressedMouseButtons != 0 || window?.attachedSheet != nil || NSApp.modalWindow != nil { return }
+        t.diskSkip = date   // a file that does not open (half written, another password) is not tried again until it changes
+        guard let nd = PDFDocument(url: url), nd.pageCount > 0 else { return }
+        if nd.isLocked {
+            guard let pw = t.doc.savePassword, nd.unlock(withPassword: pw) else { return }
+        }
+        let page = pageIndex, point = pdfView.currentDestination?.point
+        let auto = pdfView.autoScales, scale = pdfView.scaleFactor
+        selectObject(nil)
+        clearSearch()
+        t.doc.pdf = nd
+        pdfView.document = nd
+        t.outlineLoaded = false
+        t.doc.undoManager?.removeAllActions()
+        t.doc.fileModificationDate = date
+        t.doc.updateChangeCount(.changeCleared)
+        if !auto { pdfView.autoScales = false; pdfView.scaleFactor = scale }
+        refreshAfterPageChange()
+        loadOutline()
+        if let p = nd.page(at: min(page, nd.pageCount - 1)) {
+            if let point { pdfView.go(to: PDFDestination(page: p, at: point)) } else { pdfView.go(to: p) }
+        }
     }
     /// Asks to save if needed, then closes the document of tab i.
     func closeTab(_ i: Int) {

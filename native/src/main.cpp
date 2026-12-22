@@ -75,11 +75,26 @@ static const COLORREF PALETTE[6] = { RGB(26, 26, 26), RGB(29, 78, 216), RGB(220,
 static const wchar_t* APP = L"W-PDFViewer";
 static const wchar_t* PROGID = L"WPDFViewer.Document";
 
+/** เวลาแก้ไขและขนาดของไฟล์บนดิสก์ ใช้ตรวจว่าโปรแกรมอื่นเขียนทับไฟล์ที่เปิดอยู่หรือไม่ */
+struct DiskStamp {
+  ULONGLONG time = 0, size = 0; bool ok = false;
+  bool operator==(const DiskStamp& o) const { return ok == o.ok && time == o.time && size == o.size; }
+};
+static DiskStamp StampOf(const std::wstring& path) {
+  DiskStamp s; WIN32_FILE_ATTRIBUTE_DATA d;
+  if (path.empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return s;
+  s.ok = true;
+  s.time = ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+  s.size = ((ULONGLONG)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+  return s;
+}
+
 struct App {
   static inline HWND hwnd = nullptr, hPage = nullptr, hFind = nullptr;
   PdfDoc pdf;
   std::wstring path, title;
   bool untitled = false, dirty = false, removeSecurity = false;
+  DiskStamp disk, diskSeen;           // ไฟล์บนดิสก์ตอนที่โหลดหรือบันทึกล่าสุด / ที่เห็นในการตรวจรอบก่อน
 
   static inline RECT rcTop{}, rcOpt{}, rcSide{}, rcPane{}, rcPaneBody{}, rcView{}, rcRail{}, rcFloat{}, rcFind{}, rcPageBox{}, rcZoom{}, rcZTrack{}, rcFontBox{}, rcStatus{};
   static inline bool showSide = false, showPane = true;
@@ -566,6 +581,7 @@ static void SetDoc(const std::wstring& path, const std::wstring& title, bool unt
 static bool LoadFile(const std::wstring& path, bool untitled, const std::wstring& title = L"") {
   WaitCursor wc;
   Bytes b;
+  DiskStamp stamp = StampOf(path);   // อ่านก่อนโหลด: ถ้าไฟล์ถูกเขียนระหว่างที่กำลังอ่าน รอบตรวจถัดไปจะเห็นว่าเปลี่ยน
   if (!ReadFileBytes(path, b)) { Error(T(L"เปิดไฟล์ไม่ได้:\n") + path); return false; }
   std::string pw = Utf8(g_testPw);
   while (!A.pdf.Load(std::move(b), pw.empty() ? nullptr : pw.c_str())) {
@@ -578,6 +594,7 @@ static bool LoadFile(const std::wstring& path, bool untitled, const std::wstring
   if (!untitled) AddRecent(path);
   SetDoc(untitled ? L"" : path, title.empty() ? BaseName(path) : title, untitled, untitled);
   if (FPDF_GetSecurityHandlerRevision(A.pdf.doc) >= 0) A.password = pw;   // จำไว้สำหรับ Ctrl+Z และการเขียนไฟล์ใหม่
+  A.disk = A.diskSeen = untitled ? DiskStamp() : stamp;
   return true;
 }
 static bool SaveTo(const std::wstring& path) {
@@ -602,6 +619,7 @@ static bool SaveTo(const std::wstring& path) {
     return false;
   }
   A.path = path; A.title = BaseName(path); A.untitled = false;
+  A.disk = A.diskSeen = StampOf(path);
   AddRecent(path);
   SetDirty(false);
   Toast(T(L"บันทึกแล้ว: ") + A.title);
@@ -675,6 +693,33 @@ static void OpenNewDoc(FPDF_DOCUMENT d, const std::wstring& title) {
   BeginNewTab();
   A.pdf.Adopt(d);
   SetDoc(L"", title, true, true);
+}
+/** ตรวจว่าโปรแกรมอื่นเขียนทับไฟล์ของแท็บนี้หรือไม่ แล้วโหลดใหม่ให้เอง โดยคงหน้าและระดับซูมเดิมไว้ (เรียกจากตัวจับเวลา)
+    ถ้าเอกสารมีการแก้ไขที่ยังไม่ได้บันทึก จะไม่โหลดทับ แค่แจ้งให้ทราบ */
+static void PollDisk() {
+  if (!A.pdf.IsOpen() || A.untitled || A.path.empty()) return;
+  DiskStamp s = StampOf(A.path);
+  if (!s.ok || s == A.disk) { A.diskSeen = s; return; }   // ไฟล์ถูกลบหรือย้าย: แสดงเอกสารเดิมต่อไป
+  if (!(s == A.diskSeen)) { A.diskSeen = s; return; }      // เพิ่งเปลี่ยน: รออีกรอบให้โปรแกรมที่เขียนอยู่เขียนจนเสร็จ
+  // ไม่โหลดใหม่กลางการลาก การพิมพ์ เมนู หรือขณะมีกล่องโต้ตอบเปิดอยู่ (รอรอบถัดไป)
+  GUITHREADINFO gi{}; gi.cbSize = sizeof gi; GetGUIThreadInfo(GetCurrentThreadId(), &gi);
+  if (!IsWindowEnabled(A.hwnd) || GetCapture() || A.drag != D_NONE || A.te.on || A.formFocus || (gi.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_INMOVESIZE))) return;
+  if (A.dirty) { A.disk = s; Toast(T(L"ไฟล์นี้ถูกแก้ไขจากโปรแกรมอื่น แต่ยังไม่โหลดใหม่เพราะมีการแก้ไขที่ยังไม่ได้บันทึก")); return; }
+  Bytes b;
+  if (!ReadFileBytes(A.path, b)) return;   // อีกโปรแกรมยังเปิดไฟล์ค้างอยู่: ลองใหม่รอบถัดไป
+  A.disk = s;
+  // ไฟล์ที่ยังเขียนไม่ครบหรือเปิดไม่ได้: แสดงเอกสารเดิมต่อไป เมื่อไฟล์เปลี่ยนอีกครั้งจะลองใหม่เอง
+  if (!A.pdf.Load(std::move(b), A.password.empty() ? nullptr : A.password.c_str())) return;
+  if (FPDF_GetSecurityHandlerRevision(A.pdf.doc) < 0) A.password.clear();
+  ApplyFormLook(A.pdf);
+  FreeSignatures(A.sigs);
+  A.sigs = ReadSignatures(A.pdf.doc, A.pdf.src);
+  A.locked = !A.sigs.empty();
+  if (A.locked) A.tool = T_SELECT;
+  A.docUndo.clear(); A.navBack.clear(); A.orgSel.clear(); A.orgAnchor = -1;
+  DocChanged(true);
+  SetDirty(false);
+  Toast(T(L"ไฟล์ถูกแก้ไขจากโปรแกรมอื่น โหลดใหม่แล้ว"));
 }
 
 // ---------- layout ----------
@@ -6784,7 +6829,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       SetBkColor((HDC)w, SURFACE); SetTextColor((HDC)w, TEXT); return (LRESULT)g_editBrush;
     case WM_TIMER:
       if (w == 1) { KillTimer(h, 1); A.toast.clear(); Redraw(); }
-      if (w == 2) PollSpool();
+      if (w == 2) { PollSpool(); PollDisk(); }
       if (w == 3) { KillTimer(h, 3); if (A.hot >= 0 && A.down < 0) { A.tipOn = true; Redraw(); } }
       return 0;
     case WM_DROPFILES: {
@@ -6872,7 +6917,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   g_zoomOpen = min(3, max(0, GetSetting(L"ZoomOpen", 0))); g_defTool = GetSetting(L"DefTool", 0) == 1; g_formHL = GetSetting(L"FormHL", 1) != 0; g_author = GetSettingStr(L"Author");
   A.cols = GetSetting(L"Cols", 1) == 2 ? 2 : 1; A.cover = GetSetting(L"Cover", 0) != 0; A.continuous = GetSetting(L"Continuous", 1) != 0;
   int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  std::wstring file, title, shot, saveto; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest, mergeTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
+  std::wstring file, title, shot, saveto, diskCopy; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest, mergeTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
   for (int i = 1; i < argc; i++) {
     std::wstring a = argv[i];
     if (a == L"--temp" && i + 1 < argc) { temp = true; file = argv[++i]; }
@@ -6903,6 +6948,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     else if (a == L"--importsig" && i + 1 < argc) importSig = argv[++i];   // โหมดทดสอบ: นำเข้ารูปเป็นลายเซ็นแล้วออก
     else if (a == L"--demo") demo = true;
     else if (a == L"--saveto" && i + 1 < argc) saveto = argv[++i];
+    else if (a == L"--diskcopy" && i + 1 < argc) diskCopy = argv[++i];   // โหมดทดสอบ: เขียนไฟล์นี้ทับไฟล์ที่เปิดอยู่ เหมือนโปรแกรมอื่นแก้ไฟล์ แล้วตรวจการโหลดใหม่
     else if (a == L"--convert") { for (i++; i < argc; i++) convert.push_back(argv[i]); }
     else if (a.rfind(L"--", 0) != 0) { if (file.empty()) file = a; else more.push_back(a); }
   }
@@ -7009,6 +7055,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
       OnMove(p); OnLDown(p); OnLUp(p); A.tipOn = true;
     } else Command(c);
   }
+  if (!diskCopy.empty() && A.pdf.IsOpen()) { CopyFileW(diskCopy.c_str(), A.path.c_str(), FALSE); PollDisk(); PollDisk(); }
   if (!saveto.empty() && A.pdf.IsOpen()) SaveTo(saveto);
   if (!printTo.empty() && A.pdf.IsOpen()) {
     PrintJob j; j.printer = L"Microsoft Print to PDF"; LoadPrinter(j);

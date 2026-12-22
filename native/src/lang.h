@@ -157,6 +157,8 @@ inline const wchar_t* T(const wchar_t* th) {
     {L"ถอนการติดตั้งเครื่องพิมพ์ “W-PDFViewer”?", L"Remove the “W-PDFViewer” printer?"},
     // ---- แจ้งผล ----
     {L"บันทึกแล้ว: ", L"Saved: "},
+    {L"ไฟล์ถูกแก้ไขจากโปรแกรมอื่น โหลดใหม่แล้ว", L"The file was changed by another app and has been reloaded"},
+    {L"ไฟล์นี้ถูกแก้ไขจากโปรแกรมอื่น แต่ยังไม่โหลดใหม่เพราะมีการแก้ไขที่ยังไม่ได้บันทึก", L"Another app changed this file. It was not reloaded because you have unsaved changes"},
     {L"คัดลอกข้อความแล้ว", L"Text copied"},
     {L"ไม่พบ “", L"No results for “"},
     {L"แยกแล้ว ", L"Split into "},
