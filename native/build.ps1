@@ -100,7 +100,7 @@ if ($LASTEXITCODE) { throw 'windres failed' }
 & "$bin\$triple-clang++.exe" -std=c++17 -O2 -municode -mwindows -static -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 `
   -Wall -Wno-unused-function -Wno-missing-field-initializers `
   -I "$pdfium\include" (Join-Path $root 'src\main.cpp') $res -o (Join-Path $out 'W-PDFViewer.exe') `
-  "$pdfium\lib\pdfium.dll.lib" -lgdiplus -lcomdlg32 -lshell32 -lole32 -lgdi32 -luser32 -ladvapi32 -lcrypt32 -lwinspool -lusp10
+  "$pdfium\lib\pdfium.dll.lib" -lgdiplus -lcomdlg32 -lshell32 -lole32 -lgdi32 -luser32 -ladvapi32 -lcrypt32 -lwinspool -lusp10 -lwinhttp
 if ($LASTEXITCODE) { throw 'compile failed' }
 
 Copy-Item "$pdfium\bin\pdfium.dll" $out -Force

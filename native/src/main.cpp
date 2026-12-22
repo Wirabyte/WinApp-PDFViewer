@@ -14,6 +14,7 @@
 #include <set>
 #include <array>
 #include <usp10.h>
+#include <winhttp.h>
 
 using namespace ui;
 #define MessageBoxW ui::MessageBoxThemed   // กล่องข้อความทุกจุดใช้แบบที่โปรแกรมวาดเอง (สีตามธีม)
@@ -31,7 +32,7 @@ enum Cmd {
   C_DEFAULT_APP, C_PRINTER, C_CTXMENU, C_ABOUT,
   C_MENU, C_VIEW_MENU, C_PANE_CLOSE, C_TAB_CONVERT, C_V_SINGLE, C_V_TWO, C_V_BOOK, C_V_SCROLL,
   C_LANG_EN, C_LANG_SYS, C_LANG_TH, C_THEME_SYS, C_THEME_LIGHT, C_THEME_DARK, C_THEME_TOGGLE, C_OFFICE_ADDIN, C_SIGINFO, C_FONT,
-  C_T_EDIT, C_T_NOTE, C_TAB_NOTES, C_BOLD, C_ITALIC, C_ALIGN0, C_ALIGN1, C_ALIGN2, C_ALIGN3, C_ORGANIZE, C_ROTATE_L, C_BOOKMARKS, C_FULLSCREEN, C_PROPS, C_CTX_NOTE, C_CTX_TEXT, C_HL_SEL, C_DEL_SEL, C_T_HAND, C_STAMP, C_CROP, C_HEADFOOT, C_PREFS, C_T_REDACT, C_REDACT_APPLY, C_COMPARE, C_COMPRESS, C_PROTECT, C_BM_ADD, C_BM_RENAME, C_BM_DELETE, C_T_LINK, C_REDACT_CLEAR, C_LINK_DEL,   // จัดข้อความ: ซ้าย กลาง ขวา เต็มแนว
+  C_T_EDIT, C_T_NOTE, C_TAB_NOTES, C_BOLD, C_ITALIC, C_ALIGN0, C_ALIGN1, C_ALIGN2, C_ALIGN3, C_ORGANIZE, C_ROTATE_L, C_BOOKMARKS, C_FULLSCREEN, C_PROPS, C_CTX_NOTE, C_CTX_TEXT, C_HL_SEL, C_DEL_SEL, C_T_HAND, C_STAMP, C_CROP, C_HEADFOOT, C_PREFS, C_T_REDACT, C_REDACT_APPLY, C_COMPARE, C_COMPRESS, C_PROTECT, C_BM_ADD, C_BM_RENAME, C_BM_DELETE, C_T_LINK, C_REDACT_CLEAR, C_LINK_DEL, C_UPDATE,   // จัดข้อความ: ซ้าย กลาง ขวา เต็มแนว
 };
 enum { C_TABSEL = 3000, C_TABCLOSE = 4000, C_CLOSETAB = 5000, C_NEXTTAB, C_NOTEGO = 6000, C_RECENT = 7000, C_STAMPSEL = 7100 };   // 7000+i = เปิดไฟล์ล่าสุดลำดับ i, 7100+i = ตราประทับ (บวก 100 = พร้อมชื่อและวันที่)   // 6000+i = ไปที่ comment ลำดับ i ในรายการ   // 3000+i = สลับไปแท็บ i, 4000+i = ปิดแท็บ i
 enum Style { ST_NOTE, ST_TB, ST_ROW, ST_TAB, ST_DOCTAB, ST_SWATCH, ST_PRIMARY, ST_LABEL, ST_HEADER, ST_TITLE, ST_SEP };
@@ -184,6 +185,7 @@ static int g_defTool = 0;        // เครื่องมือเริ่�
 static int g_formHL = 1;         // ระบายสีช่องฟอร์มที่กรอกได้
 static std::wstring g_author;    // ชื่อผู้เขียน comment และตราประทับ (ว่าง = ชื่อผู้ใช้ Windows)
 static int g_remWin = 1, g_startPane = 1, g_recentMax = 10, g_askLinks = 1, g_lcdText = 1, g_authorPc = 1, g_formColor = 0;
+static int g_autoUpdate = 1;     // ตรวจหารุ่นใหม่เองวันละครั้งตอนเปิดโปรแกรม
 static int g_fsBg = 0, g_fsClick = 1, g_fsPageNo = 1;                 // โหมดเต็มจอ: สีพื้น (0 ดำ, 1 เทาเข้ม, 2 ขาว) คลิกเพื่อไปหน้าถัดไป แสดงเลขหน้า
 static int g_prScale = 0, g_prAnnots = 1, g_prGray = 0, g_prLast = 1;  // ค่าเริ่มต้นของหน้าต่างพิมพ์
 static std::wstring g_lastPrinter;                                    // เครื่องพิมพ์ที่ใช้ครั้งล่าสุด
@@ -4988,7 +4990,7 @@ static int g_prefsTestCat = -1;   // โหมดทดสอบ: --prefs N เ�
 static void ShowPreferences() {
   if (g_quiet) return;
   // --- ค่าปัจจุบัน คัดลอกมาแก้ในหน้าต่าง จะมีผลเมื่อกดตกลงเท่านั้น ---
-  int lang = A.langSet, theme = A.themeSet, remWin = g_remWin, startPane = g_startPane, askLinks = g_askLinks;
+  int lang = A.langSet, theme = A.themeSet, remWin = g_remWin, startPane = g_startPane, askLinks = g_askLinks, autoUpdate = g_autoUpdate;
   int layout = A.cols == 1 ? 0 : A.cover ? 2 : 1, cont = A.continuous, zoom = g_zoomOpen, lcd = g_lcdText;
   int tool = g_defTool, authorPc = g_authorPc, hl = g_formHL, formColor = g_formColor;
   int fsBg = g_fsBg, fsClick = g_fsClick, fsPageNo = g_fsPageNo, prScale = g_prScale, prAnnots = g_prAnnots, prGray = g_prGray, prLast = g_prLast;
@@ -5059,6 +5061,9 @@ static void ShowPreferences() {
 
     {CAT_PRIVACY, PK_GROUP, T(L"ลิงก์")},
     {CAT_PRIVACY, PK_CHECK, T(L"ถามก่อนเปิดลิงก์เว็บในเอกสาร"), &askLinks},
+    {CAT_PRIVACY, PK_GROUP, T(L"การอัปเดต")},
+    {CAT_PRIVACY, PK_CHECK, T(L"ตรวจหารุ่นใหม่อัตโนมัติเมื่อเปิดโปรแกรม"), &autoUpdate},
+    {CAT_PRIVACY, PK_NOTE, T(L"ตรวจวันละครั้งกับ github.com โดยไม่ส่งข้อมูลของคุณหรือของเอกสาร")},
     {CAT_PRIVACY, PK_GROUP, T(L"ประวัติการใช้งาน")},
     {CAT_PRIVACY, PK_BUTTON, T(L"ล้างรายการไฟล์ที่เปิดล่าสุด")},
     {CAT_PRIVACY, PK_NOTE, T(L"โปรแกรมไม่ส่งข้อมูลใดออกนอกเครื่อง ค่าทั้งหมดเก็บในบัญชีผู้ใช้ Windows ของคุณ")}};
@@ -5072,7 +5077,7 @@ static void ShowPreferences() {
   lastCat = cat;
   if (!ok) return;
   // --- นำค่าไปใช้และบันทึก ---
-  g_remWin = remWin; g_startPane = startPane; g_askLinks = askLinks; g_zoomOpen = zoom; g_lcdText = lcd; g_defTool = tool;
+  g_remWin = remWin; g_startPane = startPane; g_askLinks = askLinks; g_autoUpdate = autoUpdate; g_zoomOpen = zoom; g_lcdText = lcd; g_defTool = tool;
   g_author = author; g_authorPc = authorPc; g_formHL = hl; g_formColor = formColor;
   g_fsBg = fsBg; g_fsClick = fsClick; g_fsPageNo = fsPageNo; g_prScale = prScale; g_prAnnots = prAnnots; g_prGray = prGray; g_prLast = prLast;
   g_recentMax = RECENT[min(3, recentIdx)];
@@ -5080,7 +5085,7 @@ static void ShowPreferences() {
   if (fontIdx >= 0 && fontIdx < (int)fonts.size()) lstrcpynW(A.textFont.lfFaceName, fonts[fontIdx].c_str(), LF_FACESIZE);
   A.fontSize = SIZES[min(11, sizeIdx)];
   struct { const wchar_t* name; int v; } nums[] = {
-    {L"WinRemember", remWin}, {L"StartPane", startPane}, {L"AskLinks", askLinks}, {L"ZoomOpen", zoom}, {L"LcdText", lcd}, {L"DefTool", tool},
+    {L"WinRemember", remWin}, {L"StartPane", startPane}, {L"AskLinks", askLinks}, {L"AutoUpdate", autoUpdate}, {L"ZoomOpen", zoom}, {L"LcdText", lcd}, {L"DefTool", tool},
     {L"AuthorPc", authorPc}, {L"FormHL", hl}, {L"FormColor", formColor}, {L"FsBg", fsBg}, {L"FsClick", fsClick}, {L"FsPageNo", fsPageNo},
     {L"PrScale", prScale}, {L"PrAnnots", prAnnots}, {L"PrGray", prGray}, {L"PrLast", prLast}, {L"RecentMax", g_recentMax}, {L"TextSize", (int)A.fontSize}};
   for (auto& s : nums) PutSetting(s.name, s.v);
@@ -5257,6 +5262,144 @@ static void ShowAbout() {
   SetForegroundWindow(A.hwnd);
   DestroyWindow(d);
 }
+// ---------- ตรวจหารุ่นใหม่จาก release บน GitHub ----------
+// หน้า releases/latest ของ GitHub ตอบกลับเป็น redirect ไปที่ releases/tag/v<รุ่น> จึงอ่านเลขรุ่นจากส่วนหัว Location ได้
+// โดยไม่ต้องใช้ API (ไม่มีโควตา) และไม่ต้องแยก JSON. ตัวติดตั้งของรุ่นล่าสุดอยู่ที่ releases/latest/download/<ชื่อไฟล์>
+static const wchar_t* UPDATE_HOST = L"github.com";
+static const wchar_t* UPDATE_PATH = L"/Wirabyte/WinApp-PDFViewer/releases/latest";
+enum { WM_UPDATE_FOUND = WM_APP + 41, WM_UPDATE_FILE };
+static bool g_updBusy = false;    // กำลังตรวจหรือดาวน์โหลดอยู่
+static std::wstring g_updPath = UPDATE_PATH;   // โหมดทดสอบ: --updatecheck เปลี่ยนเป็น repo อื่นได้
+
+/** GET https://host/path. ถ้าให้ location: ไม่ตาม redirect และคืนค่าส่วนหัว Location. ไม่งั้นตาม redirect แล้วเขียนเนื้อหาลง file */
+static bool HttpGet(const wchar_t* host, const std::wstring& path, const std::wstring& file, std::wstring* location) {
+  bool ok = false;
+  HINTERNET s = WinHttpOpen(L"W-PDFViewer", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!s) return false;
+  DWORD tls = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;   // Windows 7 ไม่เปิด TLS 1.2 ให้เอง และ GitHub ไม่รับรุ่นที่ต่ำกว่านี้
+  WinHttpSetOption(s, WINHTTP_OPTION_SECURE_PROTOCOLS, &tls, sizeof tls);
+  WinHttpSetTimeouts(s, 8000, 8000, 15000, 30000);
+  HINTERNET c = WinHttpConnect(s, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+  HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+  if (r) {
+    if (location) { DWORD off = WINHTTP_DISABLE_REDIRECTS; WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off); }
+    if (WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr)) {
+      DWORD code = 0, sz = sizeof code;
+      WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
+      if (location) {
+        wchar_t buf[2048]; DWORD n = sizeof buf;
+        if (code >= 300 && code < 400 && WinHttpQueryHeaders(r, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, buf, &n, WINHTTP_NO_HEADER_INDEX)) { *location = buf; ok = true; }
+      } else if (code == 200) {
+        HANDLE f = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+          std::vector<BYTE> buf(65536);
+          for (;;) {
+            DWORD got = 0, put = 0;
+            if (!WinHttpReadData(r, buf.data(), (DWORD)buf.size(), &got)) break;
+            if (got == 0) { ok = true; break; }
+            if (!WriteFile(f, buf.data(), got, &put, nullptr) || put != got) break;
+          }
+          CloseHandle(f);
+          if (!ok) DeleteFileW(file.c_str());
+        }
+      }
+    }
+    WinHttpCloseHandle(r);
+  }
+  if (c) WinHttpCloseHandle(c);
+  WinHttpCloseHandle(s);
+  return ok;
+}
+/** เทียบเลขรุ่นแบบ 1.6.1 ทีละส่วน: คืนค่าบวกเมื่อ a ใหม่กว่า b */
+static int VerCmp(const std::wstring& a, const std::wstring& b) {
+  const wchar_t *p = a.c_str(), *q = b.c_str();
+  while (*p || *q) {
+    long x = wcstol(p, (wchar_t**)&p, 10), y = wcstol(q, (wchar_t**)&q, 10);
+    if (x != y) return x > y ? 1 : -1;
+    if (*p == L'.') p++; else if (*p) return 0;
+    if (*q == L'.') q++; else if (*q) return 0;
+  }
+  return 0;
+}
+/** เลขรุ่นของ release ล่าสุด (ว่าง = ติดต่อไม่ได้ หรือยังไม่มี release) */
+static std::wstring LatestVersion() {
+  std::wstring loc, v;
+  if (!HttpGet(UPDATE_HOST, g_updPath, L"", &loc)) return v;
+  size_t p = loc.rfind(L"/tag/");
+  if (p == std::wstring::npos) return v;
+  v = loc.substr(p + 5);
+  if (!v.empty() && (v[0] == L'v' || v[0] == L'V')) v.erase(0, 1);
+  if (v.empty() || v.size() > 20 || v.find_first_not_of(L"0123456789.") != std::wstring::npos) v.clear();
+  return v;
+}
+static int Today() { FILETIME ft; GetSystemTimeAsFileTime(&ft); return (int)((((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 864000000000ULL); }
+/** โปรแกรมนี้ถูกติดตั้งด้วยตัวติดตั้ง (ไม่ใช่ชุดแตกไฟล์แล้วใช้เลย): ตัวติดตั้งรุ่นใหม่จึงอัปเดตโฟลเดอร์นี้ได้ */
+static bool IsInstalledCopy() {
+  wchar_t dir[MAX_PATH * 2] = L""; DWORD sz = sizeof dir; HKEY k;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\W-PDFViewer", 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+  bool ok = RegQueryValueExW(k, L"InstallLocation", nullptr, nullptr, (BYTE*)dir, &sz) == ERROR_SUCCESS;
+  RegCloseKey(k);
+  std::wstring exe = ExePath(); size_t p = exe.find_last_of(L'\\');
+  return ok && p != std::wstring::npos && lstrcmpiW(exe.substr(0, p).c_str(), dir) == 0;
+}
+static DWORD WINAPI UpdateCheckThread(LPVOID manual) {
+  std::wstring v = LatestVersion();
+  if (!PostMessageW(A.hwnd, WM_UPDATE_FOUND, (WPARAM)manual, (LPARAM)(v.empty() ? nullptr : _wcsdup(v.c_str())))) g_updBusy = false;
+  return 0;
+}
+/** ดาวน์โหลดตัวติดตั้งของ release ล่าสุดลง file แล้วตรวจว่าเป็นไฟล์โปรแกรมจริง */
+static bool FetchSetup(const std::wstring& file) {
+  bool ok = HttpGet(UPDATE_HOST, std::wstring(UPDATE_PATH) + L"/download/W-PDFViewer-Setup.exe", file, nullptr);
+  if (ok) {  // ต้องเป็นไฟล์โปรแกรมจริง ไม่ใช่หน้าแจ้งข้อผิดพลาด
+    WIN32_FILE_ATTRIBUTE_DATA d{}; Bytes head(2); DWORD got = 0;
+    HANDLE f = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    ok = f != INVALID_HANDLE_VALUE && ReadFile(f, head.data(), 2, &got, nullptr) && got == 2 && head[0] == 'M' && head[1] == 'Z';
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    ok = ok && GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &d) && (d.nFileSizeHigh || d.nFileSizeLow > 200000);
+    if (!ok) DeleteFileW(file.c_str());
+  }
+  return ok;
+}
+static DWORD WINAPI UpdateFetchThread(LPVOID ver) {
+  std::wstring v = (wchar_t*)ver; free(ver);
+  wchar_t tmp[MAX_PATH] = L""; GetTempPathW(MAX_PATH, tmp);
+  std::wstring file = std::wstring(tmp) + L"W-PDFViewer-Setup-" + v + L".exe";
+  bool ok = FetchSetup(file);
+  if (!PostMessageW(A.hwnd, WM_UPDATE_FILE, 0, (LPARAM)(ok ? _wcsdup(file.c_str()) : nullptr))) g_updBusy = false;
+  return 0;
+}
+/** เริ่มตรวจหารุ่นใหม่ในเธรดเบื้องหลัง. manual = ผู้ใช้สั่งเอง (แจ้งผลทุกกรณี) */
+static void CheckForUpdates(bool manual) {
+  if (g_updBusy) { if (manual) Toast(T(L"กำลังตรวจหารุ่นใหม่…")); return; }
+  g_updBusy = true;
+  if (manual) Toast(T(L"กำลังตรวจหารุ่นใหม่…"));
+  HANDLE t = CreateThread(nullptr, 0, UpdateCheckThread, (LPVOID)(INT_PTR)(manual ? 1 : 0), 0, nullptr);
+  if (t) CloseHandle(t); else g_updBusy = false;
+}
+static void OnUpdateFound(bool manual, wchar_t* found) {
+  g_updBusy = false;
+  std::wstring v = found ? found : L""; free(found);
+  if (v.empty()) { if (manual) Error(T(L"ตรวจหารุ่นใหม่ไม่สำเร็จ กรุณาตรวจการเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง")); return; }
+  PutSetting(L"UpdateDay", Today());
+  if (VerCmp(v, APP_VERSION) <= 0) { if (manual) Notify(std::wstring(T(L"คุณใช้รุ่นล่าสุดอยู่แล้ว: ")) + APP_VERSION); return; }
+  if (!manual && (GetSettingStr(L"UpdateSkip") == v || !IsWindowEnabled(A.hwnd))) return;   // เคยตอบว่าไม่ หรือมีกล่องโต้ตอบเปิดอยู่
+  bool installed = IsInstalledCopy();
+  std::wstring q = std::wstring(T(L"มี W-PDFViewer รุ่นใหม่: ")) + v + L"\n" + T(L"รุ่นที่ใช้อยู่: ") + APP_VERSION + L"\n\n"
+    + (installed ? T(L"ต้องการดาวน์โหลดและติดตั้งตอนนี้หรือไม่?") : T(L"ต้องการเปิดหน้าดาวน์โหลดหรือไม่?"));
+  if (MessageBoxW(A.hwnd, q.c_str(), APP, MB_YESNO | MB_ICONINFORMATION) != IDYES) { if (!manual) PutSettingStr(L"UpdateSkip", v); return; }
+  if (!installed) { ShellExecuteW(A.hwnd, L"open", (std::wstring(L"https://") + UPDATE_HOST + UPDATE_PATH).c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
+  g_updBusy = true;
+  Toast(T(L"กำลังดาวน์โหลดรุ่นใหม่ จะเปิดตัวติดตั้งให้เมื่อเสร็จ"));
+  HANDLE t = CreateThread(nullptr, 0, UpdateFetchThread, _wcsdup(v.c_str()), 0, nullptr);
+  if (t) CloseHandle(t); else g_updBusy = false;
+}
+static void OnUpdateFile(wchar_t* file) {
+  g_updBusy = false;
+  std::wstring f = file ? file : L""; free(file);
+  // ตัวติดตั้งจะขอให้โปรแกรมนี้ปิดเอง (ถ้ามีงานยังไม่บันทึก โปรแกรมจะถามก่อน)
+  if (f.empty() || (INT_PTR)ShellExecuteW(A.hwnd, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) Error(T(L"ดาวน์โหลดรุ่นใหม่ไม่สำเร็จ กรุณาลองอีกครั้ง"));
+}
+
 /** mode: 0 = ใต้ปุ่ม ชิดซ้าย, 1 = ทางซ้ายของปุ่ม ชิดบน, 2 = ทางซ้ายของปุ่ม ชิดล่าง */
 static void TrackMenu(HMENU m, const RECT& anchor, int mode = 0) {
   if (!g_quiet) {
@@ -5322,6 +5465,7 @@ static void ShowMainMenu() {
   MSub(root, lang, T(L"ภาษา"), "text"); MSub(root, th, T(L"ธีม"), g_dark ? "moon" : "sun");
   MAdd(root, C_PREFS, T(L"การตั้งค่า…\tCtrl+K"));
   MAdd(root, 0, 0);
+  MAdd(root, C_UPDATE, T(L"ตรวจหารุ่นใหม่…"));
   MAdd(root, C_ABOUT, T(L"เกี่ยวกับ W-PDFViewer")); MAdd(root, C_EXIT, T(L"ออก"));
   TrackMenu(root, BtnRect(C_MENU));
 }
@@ -6179,6 +6323,7 @@ static void Command(int cmd, int arg) {
     case C_PRINTER: TogglePrinter(); break;
     case C_CTXMENU: ToggleContextMenu(); break;
     case C_ABOUT: ShowAbout(); break;
+    case C_UPDATE: CheckForUpdates(true); break;
     default:
       if (cmd >= C_COLOR0 && cmd <= C_COLOR5) { A.colorIdx = cmd - C_COLOR0; Layout(); Redraw(); }
       else if (cmd >= C_RECENT && cmd < C_RECENT + 10) { int i = cmd - C_RECENT; if (i < (int)g_recent.size()) { std::wstring p = g_recent[i]; OpenPath(p); } }
@@ -6832,6 +6977,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (w == 2) { PollSpool(); PollDisk(); }
       if (w == 3) { KillTimer(h, 3); if (A.hot >= 0 && A.down < 0) { A.tipOn = true; Redraw(); } }
       return 0;
+    case WM_UPDATE_FOUND: OnUpdateFound(w != 0, (wchar_t*)l); return 0;
+    case WM_UPDATE_FILE: OnUpdateFile((wchar_t*)l); return 0;
     case WM_DROPFILES: {
       HDROP d = (HDROP)w; UINT n = DragQueryFileW(d, 0xFFFFFFFF, nullptr, 0);
       std::vector<std::wstring> files;
@@ -6907,7 +7054,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   LoadRecent();
   g_zoomMode = GetSetting(L"ZoomMode", ZM_WIDTH); if (g_zoomMode < ZM_WIDTH || g_zoomMode > ZM_CUSTOM) g_zoomMode = ZM_WIDTH;
   g_zoomPct = max(10, min(800, GetSetting(L"ZoomPct", 100)));
-  g_remWin = GetSetting(L"WinRemember", 1) != 0; g_startPane = GetSetting(L"StartPane", 1) != 0; g_askLinks = GetSetting(L"AskLinks", 1) != 0; g_lcdText = GetSetting(L"LcdText", 1) != 0;
+  g_remWin = GetSetting(L"WinRemember", 1) != 0; g_startPane = GetSetting(L"StartPane", 1) != 0; g_askLinks = GetSetting(L"AskLinks", 1) != 0; g_autoUpdate = GetSetting(L"AutoUpdate", 1) != 0; g_lcdText = GetSetting(L"LcdText", 1) != 0;
   g_authorPc = GetSetting(L"AuthorPc", 1) != 0; g_formColor = min(2, max(0, GetSetting(L"FormColor", 0))); g_fsBg = min(2, max(0, GetSetting(L"FsBg", 0))); g_fsClick = GetSetting(L"FsClick", 1) != 0; g_fsPageNo = GetSetting(L"FsPageNo", 1) != 0;
   g_prScale = min(2, max(0, GetSetting(L"PrScale", 0))); g_prAnnots = GetSetting(L"PrAnnots", 1) != 0; g_prGray = GetSetting(L"PrGray", 0) != 0; g_prLast = GetSetting(L"PrLast", 1) != 0;
   g_recentMax = min(20, max(5, GetSetting(L"RecentMax", 10))); g_lastPrinter = GetSettingStr(L"LastPrinter");
@@ -6917,7 +7064,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   g_zoomOpen = min(3, max(0, GetSetting(L"ZoomOpen", 0))); g_defTool = GetSetting(L"DefTool", 0) == 1; g_formHL = GetSetting(L"FormHL", 1) != 0; g_author = GetSettingStr(L"Author");
   A.cols = GetSetting(L"Cols", 1) == 2 ? 2 : 1; A.cover = GetSetting(L"Cover", 0) != 0; A.continuous = GetSetting(L"Continuous", 1) != 0;
   int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  std::wstring file, title, shot, saveto, diskCopy; bool temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest, mergeTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
+  std::wstring file, title, shot, saveto, diskCopy, updFetch; bool updTest = false, temp = false, demo = false; std::vector<std::wstring> convert; std::vector<int> runs; int setup = 0; std::wstring printTo, importSig, printMode, splitTest, mergeTest; std::vector<std::wstring> more, typed; std::vector<std::array<int, 4>> drags;
   for (int i = 1; i < argc; i++) {
     std::wstring a = argv[i];
     if (a == L"--temp" && i + 1 < argc) { temp = true; file = argv[++i]; }
@@ -6949,6 +7096,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     else if (a == L"--demo") demo = true;
     else if (a == L"--saveto" && i + 1 < argc) saveto = argv[++i];
     else if (a == L"--diskcopy" && i + 1 < argc) diskCopy = argv[++i];   // โหมดทดสอบ: เขียนไฟล์นี้ทับไฟล์ที่เปิดอยู่ เหมือนโปรแกรมอื่นแก้ไฟล์ แล้วตรวจการโหลดใหม่
+    else if (a == L"--updatecheck") { updTest = true; if (i + 1 < argc && argv[i + 1][0] == L'/') g_updPath = argv[++i]; }   // โหมดทดสอบ: ถามเลขรุ่นล่าสุดแล้วแสดงผลในแถบแจ้ง (ระบุพาธของ repo อื่นได้)
+    else if (a == L"--updatefetch" && i + 1 < argc) updFetch = argv[++i];   // โหมดทดสอบ: ดาวน์โหลดตัวติดตั้งรุ่นล่าสุดลงไฟล์นี้ (ไม่เปิดตัวติดตั้ง)
     else if (a == L"--convert") { for (i++; i < argc; i++) convert.push_back(argv[i]); }
     else if (a.rfind(L"--", 0) != 0) { if (file.empty()) file = a; else more.push_back(a); }
   }
@@ -7055,6 +7204,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
       OnMove(p); OnLDown(p); OnLUp(p); A.tipOn = true;
     } else Command(c);
   }
+  if (updTest) { std::wstring v = LatestVersion(); A.toast = L"LATEST " + (v.empty() ? std::wstring(L"?") : v) + L" / THIS " + APP_VERSION + L" / CMP " + std::to_wstring(VerCmp(v, APP_VERSION)); }
+  if (!updFetch.empty()) A.toast = FetchSetup(updFetch) ? L"FETCH OK" : L"FETCH FAILED";
   if (!diskCopy.empty() && A.pdf.IsOpen()) { CopyFileW(diskCopy.c_str(), A.path.c_str(), FALSE); PollDisk(); PollDisk(); }
   if (!saveto.empty() && A.pdf.IsOpen()) SaveTo(saveto);
   if (!printTo.empty() && A.pdf.IsOpen()) {
@@ -7091,6 +7242,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     return 0;
   }
 
+  if (!g_quiet && runs.empty() && g_autoUpdate && GetSetting(L"UpdateDay", 0) != Today()) CheckForUpdates(false);   // วันละครั้ง ทำในเธรดเบื้องหลัง ไม่หน่วงการเปิดโปรแกรม
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
   A.pdf.Close();

@@ -76,6 +76,8 @@
 - Print dialog with N-up, booklet, odd or even pages, duplex and live preview
 - "W-PDF" tab and "Save as W-PDF" in Word, PowerPoint and Excel
 - Installer wizard with licence page and in-place update
+- Looks for a new release on GitHub once a day and from Menu > Check for updates; asks, then downloads and opens the installer (switch off under Preferences > Privacy). The Mac app opens the download page instead
+- An open file that another app rewrites is loaded again by itself, on the same page
 
 </td>
 </tr>

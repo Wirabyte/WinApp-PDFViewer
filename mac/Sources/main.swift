@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2 + Double(n) * 0.7) { main.runTestStep(step) }
         }
         let wait = 1.2 + Double(steps.count) * 0.7
+        if shotPath == nil && steps.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Updater.checkOnLaunch() } }   // not in a test run
         if let p = shotPath {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + 1.5) { Self.saveShot(to: p) }
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + 3) { exit(0) }   // a test run must never stay open
@@ -110,6 +111,7 @@ enum MainMenu {
         let name = "W-PDFViewer"
         main.addItem(menu(name, [
             item(L("About \(name)", "เกี่ยวกับ \(name)"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item(L("Check for Updates…", "ตรวจหารุ่นใหม่…"), #selector(AppDelegate.checkForUpdates(_:))),
             .separator(),
             item(L("Preferences…", "การตั้งค่า…"), #selector(ViewerWindowController.showPreferences(_:)), ","),
             item(L("Save as W-PDF in Print Dialogs", "Save as W-PDF ในหน้าต่างพิมพ์"), #selector(ViewerWindowController.togglePrintService(_:))),
