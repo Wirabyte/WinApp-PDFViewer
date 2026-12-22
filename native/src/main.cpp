@@ -5122,7 +5122,7 @@ static void MenuApplyTheme(HMENU m) {
 static void MenuFree() { for (MItem* p : g_mitems) delete p; g_mitems.clear(); }
 
 // ---------- หน้าต่าง About (หน้าตาชุดเดียวกับตัวติดตั้ง) ----------
-static const wchar_t* APP_VERSION = L"1.6";
+static const wchar_t* APP_VERSION = L"1.6.1";
 /** ชื่อและรุ่นของ Windows ที่กำลังรันอยู่ เช่น "Windows 11 Pro 24H2 (build 26100), 64-bit" */
 static std::wstring WindowsName() {
   auto reg = [](const wchar_t* name) {
