@@ -6814,7 +6814,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         std::wstring p((const wchar_t*)cd->lpData, cd->cbData / sizeof(wchar_t));
         while (!p.empty() && p.back() == 0) p.pop_back();
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
-        SetForegroundWindow(h);
+        // Windows ไม่ให้โปรเซสที่อยู่เบื้องหลังดันหน้าต่างตัวเองขึ้นมา: โปรเซสที่ส่งมาให้สิทธิ์ไว้แล้ว (AllowSetForegroundWindow)
+        // ถ้ายังไม่ขึ้น ให้ผูกอินพุตกับเธรดของหน้าต่างที่อยู่หน้าสุดชั่วคราวแล้วลองอีกครั้ง
+        if (!SetForegroundWindow(h) || GetForegroundWindow() != h) {
+          DWORD fg = GetWindowThreadProcessId(GetForegroundWindow(), nullptr), me = GetCurrentThreadId();
+          if (fg && fg != me && AttachThreadInput(fg, me, TRUE)) {
+            BringWindowToTop(h); SetForegroundWindow(h);
+            AttachThreadInput(fg, me, FALSE);
+          }
+        }
         OpenPath(p);
         return TRUE;
       }
@@ -6914,6 +6922,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   if (!file.empty() && !temp && shot.empty() && saveto.empty() && convert.empty() && runs.empty() && !demo) {
     if (HWND other = FindWindowW(L"WPdfViewerMain", nullptr)) {
       bool sent = true;
+      // โปรเซสนี้เพิ่งถูกผู้ใช้สั่งเปิดจึงมีสิทธิ์ดันหน้าต่างขึ้นหน้าสุด: ส่งต่อสิทธิ์นั้นให้โปรแกรมที่เปิดอยู่ ไม่อย่างนั้นหน้าต่างจะค้างอยู่ด้านหลัง
+      DWORD otherPid = 0; GetWindowThreadProcessId(other, &otherPid);
+      if (otherPid) AllowSetForegroundWindow(otherPid);
       std::vector<std::wstring> all{file}; all.insert(all.end(), more.begin(), more.end());
       for (auto& f : all) {
         wchar_t full[MAX_PATH * 2];
